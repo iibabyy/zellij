@@ -129,6 +129,19 @@ impl CliAssets {
             layout.recursively_add_start_suspended(Some(false));
         }
 
+        if config_with_merged_layout_opts
+            .options
+            .resurrect_with_shell
+            .unwrap_or(false)
+        {
+            let default_shell = config_with_merged_layout_opts
+                .options
+                .default_shell
+                .clone()
+                .or_else(|| std::env::var("SHELL").ok().map(PathBuf::from));
+            layout.recursively_wrap_commands_in_shell(default_shell.as_ref());
+        }
+
         config_with_merged_layout_opts.themes = config_with_merged_layout_opts
             .themes
             .merge(get_default_themes());

@@ -1445,6 +1445,7 @@ impl SessionMetaData {
                     client_id,
                     default_editor: new_config.options.scrollback_editor,
                     post_command_discovery_hook: new_config.options.post_command_discovery_hook,
+                    resurrect_with_shell: new_config.options.resurrect_with_shell,
                     pane_env: pane_env.clone(),
                 })
                 .unwrap();
@@ -5575,6 +5576,7 @@ fn init_session(
                 cli_assets.is_debug,
                 config_options.scrollback_editor.clone(),
                 config_options.post_command_discovery_hook.clone(),
+                config_options.resurrect_with_shell.unwrap_or(false),
                 applied_env.pane_env(),
             );
 

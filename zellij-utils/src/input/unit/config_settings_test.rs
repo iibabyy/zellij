@@ -48,6 +48,7 @@ fn every_option_set() -> Options {
         auto_layout: Some(false),
         session_serialization: Some(false),
         serialize_pane_viewport: Some(true),
+        resurrect_with_shell: Some(true),
         scrollback_lines_to_serialize: Some(1000),
         styled_underlines: Some(false),
         serialization_interval: Some(30),

@@ -135,6 +135,7 @@ fn option_values(options: &Options, values: &mut BTreeMap<SettingKey, Option<Str
         auto_layout,
         session_serialization,
         serialize_pane_viewport,
+        resurrect_with_shell,
         scrollback_lines_to_serialize,
         styled_underlines,
         serialization_interval,
@@ -228,6 +229,10 @@ fn option_values(options: &Options, values: &mut BTreeMap<SettingKey, Option<Str
         (
             SettingKey::SerializePaneViewport,
             display_text(serialize_pane_viewport),
+        ),
+        (
+            SettingKey::ResurrectWithShell,
+            display_text(resurrect_with_shell),
         ),
         (
             SettingKey::ScrollbackLinesToSerialize,
@@ -825,6 +830,9 @@ pub fn copy_setting(target: &mut Config, source: &Config, key: SettingKey) {
         },
         SettingKey::SerializePaneViewport => {
             options.serialize_pane_viewport = from.serialize_pane_viewport
+        },
+        SettingKey::ResurrectWithShell => {
+            options.resurrect_with_shell = from.resurrect_with_shell
         },
         SettingKey::ScrollbackLinesToSerialize => {
             options.scrollback_lines_to_serialize = from.scrollback_lines_to_serialize

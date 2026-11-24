@@ -3320,6 +3320,9 @@ impl Options {
         let serialize_pane_viewport =
             kdl_property_first_arg_as_bool_or_error!(kdl_options, "serialize_pane_viewport")
                 .map(|(v, _)| v);
+        let resurrect_with_shell =
+            kdl_property_first_arg_as_bool_or_error!(kdl_options, "resurrect_with_shell")
+                .map(|(v, _)| v);
         let scrollback_lines_to_serialize =
             kdl_property_first_arg_as_i64_or_error!(kdl_options, "scrollback_lines_to_serialize")
                 .map(|(v, _)| v as usize);
@@ -3530,6 +3533,7 @@ impl Options {
             auto_layout,
             session_serialization,
             serialize_pane_viewport,
+            resurrect_with_shell,
             scrollback_lines_to_serialize,
             styled_underlines,
             serialization_interval,
@@ -4395,6 +4399,36 @@ impl Options {
         };
         if let Some(serialize_pane_viewport) = self.serialize_pane_viewport {
             let mut node = create_node(serialize_pane_viewport);
+            if add_comments {
+                node.set_leading(format!("{}\n", comment_text));
+            }
+            Some(node)
+        } else if add_comments {
+            let mut node = create_node(false);
+            node.set_leading(format!("{}\n// ", comment_text));
+            Some(node)
+        } else {
+            None
+        }
+    }
+    fn resurrect_with_shell_to_kdl(&self, add_comments: bool) -> Option<KdlNode> {
+        let comment_text = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            " ",
+            "// Whether to resurrect pane commands within an interactive shell instance (e.g. using `nu -e` when default_shell is nu)",
+            "// Options:",
+            "//   - true",
+            "//   - false (default)",
+            "// ",
+        );
+
+        let create_node = |node_value: bool| -> KdlNode {
+            let mut node = KdlNode::new("resurrect_with_shell");
+            node.push(KdlValue::Bool(node_value));
+            node
+        };
+        if let Some(resurrect_with_shell) = self.resurrect_with_shell {
+            let mut node = create_node(resurrect_with_shell);
             if add_comments {
                 node.set_leading(format!("{}\n", comment_text));
             }
@@ -5646,6 +5680,9 @@ impl Options {
         }
         if let Some(serialize_pane_viewport) = self.serialize_pane_viewport_to_kdl(add_comments) {
             nodes.push(serialize_pane_viewport);
+        }
+        if let Some(resurrect_with_shell) = self.resurrect_with_shell_to_kdl(add_comments) {
+            nodes.push(resurrect_with_shell);
         }
         if let Some(scrollback_lines_to_serialize) =
             self.scrollback_lines_to_serialize_to_kdl(add_comments)

@@ -2272,6 +2272,8 @@ pub struct Options {
     pub mirror_resizes_source_pane: ::core::option::Option<bool>,
     #[prost(string, optional, tag="84")]
     pub live_view_release_key: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(bool, optional, tag="85")]
+    pub resurrect_with_shell: ::core::option::Option<bool>,
 }
 /// Pane-targeting action messages
 #[allow(clippy::derive_partial_eq_without_eq)]

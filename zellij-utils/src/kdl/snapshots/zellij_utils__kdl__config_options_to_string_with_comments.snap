@@ -184,6 +184,13 @@ session_serialization true
 // 
 serialize_pane_viewport false
  
+// Whether to resurrect pane commands within an interactive shell instance (e.g. using `nu -e` when default_shell is nu)
+// Options:
+//   - true
+//   - false (default)
+// 
+// resurrect_with_shell false
+ 
 // Scrollback lines to serialize along with the pane viewport when serializing sessions, 0
 // defaults to the scrollback size. If this number is higher than the scrollback size, it will
 // also default to the scrollback size. This does nothing if `serialize_pane_viewport` is not true.

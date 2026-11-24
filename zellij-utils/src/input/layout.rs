@@ -366,6 +366,48 @@ impl Run {
             }
         }
     }
+    pub fn wrap_in_shell(&mut self, default_shell: Option<&PathBuf>) {
+        let is_nu = default_shell.map_or(false, |s| {
+            s.file_name()
+                .and_then(|f| f.to_str())
+                .map_or(false, |name| name == "nu" || name == "nu.exe")
+        });
+        if !is_nu {
+            return;
+        }
+        let shell = match default_shell {
+            Some(s) => s.clone(),
+            None => return,
+        };
+        if let Run::Command(run_command) = self {
+            let is_already_nu = run_command
+                .command
+                .file_name()
+                .and_then(|f| f.to_str())
+                .map_or(false, |name| name == "nu" || name == "nu.exe")
+                && run_command.args.first().map_or(false, |a| a == "-e");
+            if is_already_nu {
+                return;
+            }
+            let command_str = run_command.command.display().to_string();
+            let command_str = if command_str.contains(' ') || command_str.contains('\t') {
+                format!("\"{}\"", command_str.replace('\\', "\\\\").replace('"', "\\\""))
+            } else {
+                command_str
+            };
+            let mut cmd_parts = vec![command_str];
+            for arg in &run_command.args {
+                if arg.contains(' ') || arg.contains('\t') || arg.contains('"') || arg.contains('\'') {
+                    cmd_parts.push(format!("\"{}\"", arg.replace('\\', "\\\\").replace('"', "\\\"")));
+                } else {
+                    cmd_parts.push(arg.clone());
+                }
+            }
+            let full_command = cmd_parts.join(" ");
+            run_command.command = shell;
+            run_command.args = vec!["-e".to_string(), full_command];
+        }
+    }
     pub fn is_same_category(first: &Option<Run>, second: &Option<Run>) -> bool {
         match (first, second) {
             (Some(Run::Plugin(..)), Some(Run::Plugin(..))) => true,
@@ -857,6 +899,11 @@ impl FloatingPaneLayout {
             run.add_start_suspended(start_suspended);
         }
     }
+    pub fn wrap_in_shell(&mut self, default_shell: Option<&PathBuf>) {
+        if let Some(run) = self.run.as_mut() {
+            run.wrap_in_shell(default_shell);
+        }
+    }
 }
 
 impl From<&TiledPaneLayout> for FloatingPaneLayout {
@@ -1231,6 +1278,14 @@ impl TiledPaneLayout {
         }
         for child in self.children.iter_mut() {
             child.recursively_add_start_suspended(start_suspended);
+        }
+    }
+    pub fn recursively_wrap_commands_in_shell(&mut self, default_shell: Option<&PathBuf>) {
+        if let Some(run) = self.run.as_mut() {
+            run.wrap_in_shell(default_shell);
+        }
+        for child in self.children.iter_mut() {
+            child.recursively_wrap_commands_in_shell(default_shell);
         }
     }
 }
@@ -1769,6 +1824,20 @@ impl Layout {
             tiled_panes.recursively_add_start_suspended(start_suspended);
             for floating_pane in floating_panes.iter_mut() {
                 floating_pane.add_start_suspended(start_suspended);
+            }
+        }
+    }
+    pub fn recursively_wrap_commands_in_shell(&mut self, default_shell: Option<&PathBuf>) {
+        if let Some((tiled_panes_template, floating_panes_template)) = self.template.as_mut() {
+            tiled_panes_template.recursively_wrap_commands_in_shell(default_shell);
+            for floating_pane in floating_panes_template.iter_mut() {
+                floating_pane.wrap_in_shell(default_shell);
+            }
+        }
+        for (_tab_name, tiled_panes, floating_panes) in self.tabs.iter_mut() {
+            tiled_panes.recursively_wrap_commands_in_shell(default_shell);
+            for floating_pane in floating_panes.iter_mut() {
+                floating_pane.wrap_in_shell(default_shell);
             }
         }
     }

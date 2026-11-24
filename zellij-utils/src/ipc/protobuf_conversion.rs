@@ -1159,6 +1159,7 @@ impl From<crate::input::options::Options>
             grapheme_clusters: options.grapheme_clusters,
             mirror_resizes_source_pane: options.mirror_resizes_source_pane,
             live_view_release_key: options.live_view_release_key,
+            resurrect_with_shell: options.resurrect_with_shell,
             web_server: options.web_server,
             web_sharing: options.web_sharing.map(|w| match w {
                 crate::data::WebSharing::On => ProtoWebSharing::On as i32,
@@ -1307,6 +1308,7 @@ impl TryFrom<crate::client_server_contract::client_server_contract::Options>
             grapheme_clusters: options.grapheme_clusters,
             mirror_resizes_source_pane: options.mirror_resizes_source_pane,
             live_view_release_key: options.live_view_release_key,
+            resurrect_with_shell: options.resurrect_with_shell,
             web_server: options.web_server,
             web_sharing: options
                 .web_sharing

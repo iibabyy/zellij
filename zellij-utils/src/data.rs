@@ -5281,6 +5281,7 @@ setting_keys! {
     AutoLayout => (TopLevel, "auto_layout", false, Flag),
     SessionSerialization => (TopLevel, "session_serialization", true, Flag),
     SerializePaneViewport => (TopLevel, "serialize_pane_viewport", true, Flag),
+    ResurrectWithShell => (TopLevel, "resurrect_with_shell", true, Flag),
     ScrollbackLinesToSerialize => (TopLevel, "scrollback_lines_to_serialize", true, Number),
     StyledUnderlines => (TopLevel, "styled_underlines", true, Flag),
     SerializationInterval => (TopLevel, "serialization_interval", true, Number),

@@ -532,6 +532,7 @@ fn test_client_messages() {
                 auto_layout: Some(true),
                 session_serialization: Some(true),
                 serialize_pane_viewport: Some(true),
+                resurrect_with_shell: Some(true),
                 scrollback_lines_to_serialize: Some(10000),
                 styled_underlines: Some(true),
                 serialization_interval: Some(1),

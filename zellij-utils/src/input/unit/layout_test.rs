@@ -2642,3 +2642,61 @@ fn plugin_aliases_with_different_names_are_not_equivalent() {
     );
     assert!(!requested.is_equivalent_to_run(&running));
 }
+
+#[test]
+fn wrap_commands_in_nu_shell() {
+    let kdl_layout = r#"
+        layout {
+            tab {
+                pane command="cargo" {
+                    args "run" "--bin" "app with space"
+                }
+            }
+        }
+    "#;
+    let mut layout = Layout::from_kdl(kdl_layout, Some("layout".into()), None, None).unwrap();
+    let nu_shell = PathBuf::from("/usr/bin/nu");
+    layout.recursively_wrap_commands_in_shell(Some(&nu_shell));
+
+    let run = layout.tabs[0].1.children[0].run.as_ref().unwrap();
+    if let Run::Command(run_command) = run {
+        assert_eq!(run_command.command, nu_shell);
+        assert_eq!(run_command.args, vec!["-e", "cargo run --bin \"app with space\""]);
+    } else {
+        panic!("Expected Run::Command");
+    }
+
+    // Should not double wrap
+    layout.recursively_wrap_commands_in_shell(Some(&nu_shell));
+    let run2 = layout.tabs[0].1.children[0].run.as_ref().unwrap();
+    if let Run::Command(run_command2) = run2 {
+        assert_eq!(run_command2.command, nu_shell);
+        assert_eq!(run_command2.args, vec!["-e", "cargo run --bin \"app with space\""]);
+    } else {
+        panic!("Expected Run::Command");
+    }
+}
+
+#[test]
+fn do_not_wrap_commands_in_non_nu_shell() {
+    let kdl_layout = r#"
+        layout {
+            tab {
+                pane command="cargo" {
+                    args "run"
+                }
+            }
+        }
+    "#;
+    let mut layout = Layout::from_kdl(kdl_layout, Some("layout".into()), None, None).unwrap();
+    let bash_shell = PathBuf::from("/bin/bash");
+    layout.recursively_wrap_commands_in_shell(Some(&bash_shell));
+
+    let run = layout.tabs[0].1.children[0].run.as_ref().unwrap();
+    if let Run::Command(run_command) = run {
+        assert_eq!(run_command.command, PathBuf::from("cargo"));
+        assert_eq!(run_command.args, vec!["run"]);
+    } else {
+        panic!("Expected Run::Command");
+    }
+}

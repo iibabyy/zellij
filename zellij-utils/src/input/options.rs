@@ -332,6 +332,11 @@ pub struct Options {
     #[serde(default)]
     pub serialize_pane_viewport: Option<bool>,
 
+    /// Whether to resurrect pane commands within an interactive shell instance (e.g. using `nu -e` when the default shell is nu)
+    #[clap(long, value_parser)]
+    #[serde(default)]
+    pub resurrect_with_shell: Option<bool>,
+
     /// Scrollback lines to serialize along with the pane viewport when serializing sessions, 0
     /// defaults to the scrollback size. If this number is higher than the scrollback size, it will
     /// also default to the scrollback size
@@ -708,6 +713,9 @@ impl Options {
         let serialize_pane_viewport = other
             .serialize_pane_viewport
             .or(self.serialize_pane_viewport);
+        let resurrect_with_shell = other
+            .resurrect_with_shell
+            .or(self.resurrect_with_shell);
         let scrollback_lines_to_serialize = other
             .scrollback_lines_to_serialize
             .or(self.scrollback_lines_to_serialize);
@@ -816,6 +824,7 @@ impl Options {
             auto_layout,
             session_serialization,
             serialize_pane_viewport,
+            resurrect_with_shell,
             scrollback_lines_to_serialize,
             styled_underlines,
             serialization_interval,
@@ -884,6 +893,8 @@ impl Options {
             merge_bool(other.session_serialization, self.session_serialization);
         let serialize_pane_viewport =
             merge_bool(other.serialize_pane_viewport, self.serialize_pane_viewport);
+        let resurrect_with_shell =
+            merge_bool(other.resurrect_with_shell, self.resurrect_with_shell);
 
         let default_mode = other.default_mode.or(self.default_mode);
         let default_shell = other.default_shell.or_else(|| self.default_shell.clone());
@@ -1030,6 +1041,7 @@ impl Options {
             auto_layout,
             session_serialization,
             serialize_pane_viewport,
+            resurrect_with_shell,
             scrollback_lines_to_serialize,
             styled_underlines,
             serialization_interval,
