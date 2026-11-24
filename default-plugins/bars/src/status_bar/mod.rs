@@ -62,6 +62,7 @@ struct ClientState {
     global: Option<GlobalAttention>,
     focused_pane: Option<PaneInfo>,
     panes: Option<PaneManifest>,
+    done_since_ms: Option<u64>,
 }
 
 impl ClientState {
@@ -72,8 +73,28 @@ impl ClientState {
             self.global.as_ref(),
             self.focused_pane.as_ref(),
             back_keys.as_deref(),
+            self.done_since_ms,
             session_hints::now_ms(),
         )
+    }
+    fn refresh_done(&mut self, now_ms: u64) -> bool {
+        let due = session_hints::done_is_due(
+            self.history.as_ref(),
+            self.global.as_ref(),
+            self.focused_pane.as_ref(),
+            now_ms,
+        );
+        match (due, self.done_since_ms) {
+            (true, None) => {
+                self.done_since_ms = Some(now_ms);
+                true
+            },
+            (false, Some(_)) => {
+                self.done_since_ms = None;
+                false
+            },
+            _ => false,
+        }
     }
     fn refresh_focused_pane(&mut self) {
         let active_tab = self.tabs.iter().find(|t| t.active).map(|t| t.position);
@@ -110,7 +131,7 @@ pub struct StatusBar {
 }
 
 const DESKTOP_OFFER_TEXT: &str =
-    "Get desktop notifications for this: run `zellij window` (it opens on this computer)";
+    "Get desktop notifications for this: run `zellij terminal` (it opens on this computer)";
 
 #[derive(Default)]
 struct DesktopOffer {
@@ -158,7 +179,7 @@ fn reminder_context(client: &ClientState) -> desktop_integration::ReminderContex
     desktop_integration::ReminderContext {
         show_startup_tips: enabled(SettingKey::ShowStartupTips),
         show_release_notes: enabled(SettingKey::ShowReleaseNotes),
-        inside_desktop_window: client.mode_info.remote_client.is_none() && !web_client,
+        inside_desktop_terminal: client.mode_info.remote_client.is_none() && !web_client,
         web_client,
     }
 }
@@ -624,6 +645,11 @@ impl StatusBar {
             },
             _ => {},
         };
+        if client.refresh_done(session_hints::now_ms()) {
+            should_render = true;
+            self.timer_requests
+                .push(session_hints::DONE_HINT_MS as f64 / 1000.0 + 0.2);
+        }
         should_render
     }
 
@@ -814,6 +840,14 @@ pub fn get_common_modifiers(mut keyvec: Vec<&KeyWithModifier>) -> Vec<KeyModifie
             .collect();
     }
     common_modifiers.into_iter().collect()
+}
+
+pub fn bars_hint(mode_info: &ModeInfo) -> (&'static str, &'static str) {
+    if mode_info.hidden_bars.is_empty() {
+        ("Hide bars", "Bars")
+    } else {
+        ("Show bars", "Bars")
+    }
 }
 
 pub fn action_key(

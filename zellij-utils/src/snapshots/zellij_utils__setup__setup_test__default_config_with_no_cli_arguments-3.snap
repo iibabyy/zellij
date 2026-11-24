@@ -48,8 +48,10 @@ Options {
     web_sharing: None,
     stacked_resize: None,
     stacked_pane_list: None,
+    stacked_pane_list_orientation: None,
     show_startup_tips: None,
     show_release_notes: None,
+    show_setup_screen: None,
     advanced_mouse_actions: None,
     mouse_scroll_resize: None,
     scroll_mode_sync: None,
@@ -75,4 +77,7 @@ Options {
     session_indicator: None,
     swap_layout_notification: None,
     on_quit: None,
+    bars_hidden_on_start: None,
+    hidden_bars_notification: None,
+    mode_hints_when_bars_hidden: None,
 }

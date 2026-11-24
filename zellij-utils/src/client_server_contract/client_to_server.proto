@@ -41,6 +41,8 @@ message ClientToServerMsg {
     PeerAttentionChangedMsg peer_attention_changed = 34;
     ClientPaneMirrorMsg pane_mirror = 35;
     AdoptSessionHistoryMsg adopt_session_history = 36;
+    ClipboardPasteSupportMsg clipboard_paste_support = 37;
+    SubscribeToEventsMsg subscribe_to_events = 38;
   }
 }
 
@@ -124,6 +126,13 @@ message SubscribeToPaneRendersMsg {
   bool ansi = 3;
 }
 
+message SubscribeToEventsMsg {
+  repeated string event_types = 1;
+  repeated PaneId pane_ids = 2;
+  repeated uint32 tab_ids = 3;
+  bool initial_state = 4;
+}
+
 message DesktopNotificationResponseMsg {
   bytes raw_bytes = 1;
 }
@@ -190,6 +199,12 @@ message SetMobileRenderPreferencesMsg {
 
 message StructuredRenderSupportMsg {
   bool supported = 1;
+  bool row_shifts = 2;
+}
+
+message ClipboardPasteSupportMsg {
+  bool supported = 1;
+  optional string shortcut = 2;
 }
 
 message FontFamiliesMsg {

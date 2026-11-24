@@ -89,7 +89,7 @@ fn open_setup_from_settings(zellij: &TestSession) {
     zellij.send_stdin(&keys::ctrl('o'));
     zellij.send_stdin(&keys::key('c'));
     zellij.wait_until("settings screen opened", |grid_snapshot| {
-        grid_snapshot.contains("Configuration") && grid_snapshot.contains("unsaved change")
+        grid_snapshot.contains("unsaved change")
     });
     zellij.send_stdin(&keys::ctrl('w'));
     wait_for_setup_items(zellij);
@@ -190,6 +190,18 @@ fn an_approved_setup_screen_does_not_return() {
     let mut second = start_existing_config();
     assert_no_setup_screen(&second);
     second.kill_session();
+}
+
+#[test]
+fn the_setup_screen_is_not_shown_when_turned_off() {
+    assume_a_desktop_without_zellij_on_the_path(None);
+    let mut zellij = TestRunner::new(TERMINAL_SIZE)
+        .with_setup_wizard()
+        .with_config("show_setup_screen false")
+        .start();
+    zellij.expect_pty_spawn().output(PROMPT);
+    assert_no_setup_screen(&zellij);
+    zellij.kill_session();
 }
 
 #[test]

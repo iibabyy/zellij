@@ -58,6 +58,9 @@ use std::sync::OnceLock;
 const ENTER_ALTERNATE_SCREEN: &str = "\u{1b}[?1049h";
 const EXIT_ALTERNATE_SCREEN: &str = "\u{1b}[?1049l";
 const ENABLE_BRACKETED_PASTE: &str = "\u{1b}[?2004h";
+const DISABLE_BRACKETED_PASTE: &str = "\u{1b}[?2004l";
+const EXIT_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1000);
+const NESTED_EXIT_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
 const ENABLE_FOCUS_REPORTING: &str = "\u{1b}[?1004h";
 const DISABLE_FOCUS_REPORTING: &str = "\u{1b}[?1004l";
 const RESET_STYLE: &str = "\u{1b}[m";
@@ -270,12 +273,13 @@ impl From<ServerToClientMsg> for ClientInstruction {
             // Subscribe-only messages — not handled by regular interactive clients
             ServerToClientMsg::PaneRenderUpdate { .. } => ClientInstruction::UnblockInputThread,
             ServerToClientMsg::SubscribedPaneClosed { .. } => ClientInstruction::UnblockInputThread,
+            ServerToClientMsg::SessionEvent { .. } => ClientInstruction::UnblockInputThread,
             ServerToClientMsg::SetSoftKeyboard { .. } => ClientInstruction::UnblockInputThread,
             ServerToClientMsg::MobileState { .. } => ClientInstruction::UnblockInputThread,
             ServerToClientMsg::HostTerminalThemeChanged { .. } => {
                 ClientInstruction::UnblockInputThread
             },
-            ServerToClientMsg::WindowSettingsChanged { .. } => {
+            ServerToClientMsg::TerminalSettingsChanged { .. } => {
                 ClientInstruction::UnblockInputThread
             },
             ServerToClientMsg::HostProgramStatus { status } => {
@@ -284,6 +288,7 @@ impl From<ServerToClientMsg> for ClientInstruction {
             ServerToClientMsg::SessionAttention { .. } => ClientInstruction::UnblockInputThread,
             ServerToClientMsg::SessionPreview { .. } => ClientInstruction::UnblockInputThread,
             ServerToClientMsg::PaneMirror { .. } => ClientInstruction::UnblockInputThread,
+            ServerToClientMsg::PasteFromClipboard { .. } => ClientInstruction::UnblockInputThread,
         }
     }
 }
@@ -407,22 +412,53 @@ fn spawn_web_server(_cli_args: &CliArgs) -> Result<String, String> {
 }
 
 fn ipc_pipe_length_error(ipc_pipe: &Path) -> Option<String> {
-    use zellij_utils::consts::ZELLIJ_SOCK_MAX_LENGTH;
-    let path_len = ipc_pipe.as_os_str().len();
+    use zellij_utils::consts::{
+        socket_path_length, SOCKET_PATH_LENGTH_UNIT, ZELLIJ_SOCK_MAX_LENGTH,
+    };
+    let path_len = socket_path_length(ipc_pipe);
     if path_len < ZELLIJ_SOCK_MAX_LENGTH {
         return None;
     }
+    let name = zellij_utils::distribution::name();
+    let (cause, example) = if cfg!(windows) {
+        (
+            "TEMP",
+            format!(
+                "$env:ZELLIJ_SOCKET_DIR = \"$env:LOCALAPPDATA\\Temp\\{}\"; {}",
+                name, name
+            ),
+        )
+    } else {
+        (
+            "$TMPDIR",
+            format!("ZELLIJ_SOCKET_DIR=/tmp/{} {}", name, name),
+        )
+    };
     Some(format!(
-        "Error: the IPC socket path is too long ({} bytes, max {}):\n  {}\n\n\
-         This is usually caused by a long $TMPDIR path.\n\
-         To fix this, set a shorter socket directory, eg.:\n  \
-         ZELLIJ_SOCKET_DIR=/tmp/{} {}",
+        "Error: the IPC socket path is too long ({} {}, max {}):\n  {}\n\n\
+         This is usually caused by a long {} path.\n\
+         To fix this, set a shorter socket directory, eg.:\n  {}",
         path_len,
+        SOCKET_PATH_LENGTH_UNIT,
         ZELLIJ_SOCK_MAX_LENGTH - 1,
         ipc_pipe.display(),
-        zellij_utils::distribution::name(),
-        zellij_utils::distribution::name()
+        cause,
+        example
     ))
+}
+
+pub(crate) fn connect_error_message(error: io::Error) -> String {
+    if error.kind() == io::ErrorKind::NotFound {
+        return "Error: the session is not running".to_owned();
+    }
+    let mut message = format!("Error: cannot connect to the session: {}", error);
+    if cfg!(windows) {
+        message.push_str(
+            "\n\nA session started from an administrator console can only be reached from \
+             another administrator console.",
+        );
+    }
+    message
 }
 
 // Session sockets are named by a fixed-length session id rather than the session name, so
@@ -454,8 +490,9 @@ fn exit_after_startup_error(teardown: Option<TerminalTeardown>, message: String)
                 ""
             };
             let rendered = format!(
-                "{}{}{}{}{}{}\r\n{}\n",
+                "{}{}{}{}{}{}{}\r\n{}\n",
                 kitty_exit,
+                DISABLE_BRACKETED_PASTE,
                 DISABLE_HOST_THEME_NOTIFY,
                 DISABLE_FOCUS_REPORTING,
                 EXIT_ALTERNATE_SCREEN,
@@ -633,6 +670,7 @@ pub(crate) enum InputInstruction {
     },
     NestedSessionFrameFromHost(Vec<u8>),
     HostTerminalFocusChanged(bool),
+    HostTerminalClosed,
     Exit,
 }
 
@@ -975,9 +1013,15 @@ pub fn start_remote_client(
 
     let reset_controlling_terminal_state = |e: String, exit_status: i32| {
         os_input.disable_mouse().non_fatal();
+        {
+            let mut stdout = os_input.get_stdout_writer();
+            let _ = stdout.write_all(input_reporting_off_sequence(true).as_bytes());
+            let _ = stdout.flush();
+        }
+        os_input.discard_pending_input();
         os_input.unset_raw_mode().unwrap();
         os_input.restore_console_mode();
-        let error = terminal_teardown_message(&e, full_screen_ws.rows, true, false);
+        let error = terminal_teardown_message(&e, full_screen_ws.rows, false, false);
         let mut stdout = os_input.get_stdout_writer();
         stdout.write_all(error.as_bytes()).unwrap();
         stdout.flush().unwrap();
@@ -1167,8 +1211,8 @@ pub fn start_client(
     let reminders = zellij_utils::desktop_integration::ReminderContext {
         show_startup_tips: config_options.show_startup_tips.unwrap_or(true),
         show_release_notes: config_options.show_release_notes.unwrap_or(true),
-        inside_desktop_window: std::env::var_os(
-            zellij_utils::input::cli_assets::DESKTOP_WINDOW_ENV_KEY,
+        inside_desktop_terminal: std::env::var_os(
+            zellij_utils::input::cli_assets::DESKTOP_TERMINAL_ENV_KEY,
         )
         .is_some(),
         web_client: false,
@@ -1266,7 +1310,9 @@ pub fn start_client(
         }
     }
 
-    os_input.connect_to_server(&*ipc_pipe);
+    if let Err(e) = os_input.connect_to_server(&*ipc_pipe) {
+        exit_after_startup_error(Some(terminal_teardown), connect_error_message(e));
+    }
     os_input.send_to_server(first_msg);
 
     let mut command_is_executing = CommandIsExecuting::new();
@@ -1404,12 +1450,15 @@ pub fn start_client(
                             #[cfg(not(windows))]
                             {
                                 let mut stdin_ansi_parser = stdin_ansi_parser.lock().unwrap();
-                                stdin_ansi_parser.open_own_query_batch();
-                                let mut stdout = os_api.get_stdout_writer();
-                                let _ = stdout
-                                    .write_all(crate::stdin_handler::PIXEL_SIZE_QUERY.as_bytes());
-                                let _ = stdout.write_all(stdin_ansi_parser::PRIMARY_DA_QUERY);
-                                let _ = stdout.flush();
+                                if !stdin_ansi_parser.is_exit_draining() {
+                                    stdin_ansi_parser.open_own_query_batch();
+                                    let mut stdout = os_api.get_stdout_writer();
+                                    let _ = stdout.write_all(
+                                        crate::stdin_handler::PIXEL_SIZE_QUERY.as_bytes(),
+                                    );
+                                    let _ = stdout.write_all(stdin_ansi_parser::PRIMARY_DA_QUERY);
+                                    let _ = stdout.flush();
+                                }
                             }
                             #[cfg(windows)]
                             let _ = &stdin_ansi_parser;
@@ -1486,13 +1535,18 @@ pub fn start_client(
         .unwrap();
 
     let handle_error = |backtrace: String, include_grapheme_cluster_exit: bool| {
-        os_input.disable_mouse().non_fatal();
+        quiet_host_input(
+            &*os_input,
+            &stdin_ansi_parser,
+            !explicitly_disable_kitty_keyboard_protocol,
+            EXIT_DRAIN_TIMEOUT,
+        );
         let _ = os_input.unset_raw_mode();
         os_input.restore_console_mode();
         let error = terminal_teardown_message(
             &backtrace,
             full_screen_ws.rows,
-            !explicitly_disable_kitty_keyboard_protocol,
+            false,
             include_grapheme_cluster_exit,
         );
         let mut stdout = os_input.get_stdout_writer();
@@ -1745,11 +1799,21 @@ pub fn start_client(
         let goodbye_message = terminal_teardown_message(
             &exit_msg,
             full_screen_ws.rows,
-            !explicitly_disable_kitty_keyboard_protocol,
+            false,
             outer_grapheme_cluster_mode.is_enabled(),
         );
 
-        os_input.disable_mouse().non_fatal();
+        let exit_drain_timeout = if nested_reannounce.host_contacted() {
+            NESTED_EXIT_DRAIN_TIMEOUT
+        } else {
+            EXIT_DRAIN_TIMEOUT
+        };
+        quiet_host_input(
+            &*os_input,
+            &stdin_ansi_parser,
+            !explicitly_disable_kitty_keyboard_protocol,
+            exit_drain_timeout,
+        );
         info!("{}", exit_msg);
         let _ = os_input.unset_raw_mode();
         os_input.restore_console_mode();
@@ -1900,7 +1964,10 @@ pub fn start_server_detached(
         },
     };
 
-    os_input.connect_to_server(&*ipc_pipe);
+    if let Err(e) = os_input.connect_to_server(&*ipc_pipe) {
+        eprintln!("{}", connect_error_message(e));
+        std::process::exit(1);
+    }
     os_input.send_to_server(first_msg);
 }
 
@@ -1937,7 +2004,7 @@ fn exit_line_once(
 
 fn exit_line() -> String {
     let name = zellij_utils::distribution::name();
-    let mut line = format!("Zellij can also run as its own app: {} window\n", name);
+    let mut line = format!("Zellij can also run as its own app: {} terminal\n", name);
     if launcher_missing() {
         line.push_str(&format!(
             "Add it to your app menu with: {} setup --install-desktop-entry\n",
@@ -1961,6 +2028,45 @@ fn launcher_missing() -> bool {
     false
 }
 
+fn input_reporting_off_sequence(include_kitty_exit: bool) -> String {
+    let kitty_exit = if include_kitty_exit {
+        EXIT_KITTY_KEYBOARD_MODE
+    } else {
+        ""
+    };
+    format!(
+        "{}{}{}{}",
+        kitty_exit, DISABLE_BRACKETED_PASTE, DISABLE_HOST_THEME_NOTIFY, DISABLE_FOCUS_REPORTING
+    )
+}
+
+fn quiet_host_input(
+    os_input: &dyn ClientOsApi,
+    stdin_ansi_parser: &Arc<Mutex<StdinAnsiParser>>,
+    include_kitty_exit: bool,
+    timeout: std::time::Duration,
+) {
+    os_input.disable_mouse().non_fatal();
+    let sentinel_reply = {
+        let mut stdin_ansi_parser = stdin_ansi_parser.lock().unwrap();
+        let expect_sentinel_reply = stdin_ansi_parser.host_answers_queries();
+        let sentinel_reply = stdin_ansi_parser.begin_exit_drain(expect_sentinel_reply);
+        let mut stdout = os_input.get_stdout_writer();
+        let _ = stdout.write_all(input_reporting_off_sequence(include_kitty_exit).as_bytes());
+        if sentinel_reply.is_some() {
+            let _ = stdout.write_all(stdin_ansi_parser::PRIMARY_DA_QUERY);
+        }
+        let _ = stdout.flush();
+        sentinel_reply
+    };
+    if let Some(sentinel_reply) = sentinel_reply {
+        if sentinel_reply.recv_timeout(timeout).is_err() {
+            log::warn!("host terminal did not answer the exit query in time");
+        }
+    }
+    os_input.discard_pending_input();
+}
+
 fn terminal_teardown_message(
     message: &str,
     rows: usize,
@@ -1979,8 +2085,9 @@ fn terminal_teardown_message(
         ""
     };
     format!(
-        "{}{}{}{}{}{}{}{}{}\n",
+        "{}{}{}{}{}{}{}{}{}{}\n",
         kitty_exit,
+        DISABLE_BRACKETED_PASTE,
         DISABLE_HOST_THEME_NOTIFY,
         DISABLE_FOCUS_REPORTING,
         grapheme_cluster_exit,

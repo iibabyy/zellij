@@ -546,7 +546,7 @@ impl SessionSuggestionsService {
             let _ = index.touch(name, now);
         }
         self.last_used_written = Some(Instant::now());
-        self.context.folder = cwd;
+        self.context.folder = local_folder(cwd);
         let start_folder = self.context.folder.clone();
         self.start_facts = Some(self.run_custom_facts(start_folder.as_deref(), FactTiming::Start));
         self.attached_clients = self.attached_clients.max(1);
@@ -557,6 +557,7 @@ impl SessionSuggestionsService {
         if !self.enabled() || self.attached_clients == 0 || self.session_name.is_none() {
             return;
         }
+        let folder = local_folder(folder);
         let folder_changed = folder.is_some() && folder != self.context.folder;
         if folder_changed {
             self.context.folder = folder;
@@ -625,11 +626,9 @@ impl SessionSuggestionsService {
         let mut facts = BTreeMap::new();
         for fact in self.config.facts.iter().filter(|f| f.at == timing) {
             let output = run_background_command_blocking(BackgroundCommand {
-                program: "sh".to_owned(),
-                args: vec!["-c".to_owned(), fact.command.clone()],
                 cwd: folder.map(|f| f.to_path_buf()),
                 timeout: Some(FACT_TIMEOUT),
-                ..Default::default()
+                ..BackgroundCommand::shell(&fact.command)
             });
             if let Ok(output) = output {
                 if output.exit_code == Some(0) {
@@ -1125,6 +1124,16 @@ fn session_layout_from_info(
     (tabs, info.connected_clients)
 }
 
+fn local_folder(folder: Option<PathBuf>) -> Option<PathBuf> {
+    let folder = folder?;
+    let plain = {
+        let path = folder.to_string_lossy();
+        let usable = crate::attention::shell::usable_local_path(&path)?;
+        (usable.len() != path.len()).then(|| PathBuf::from(usable))
+    };
+    Some(plain.unwrap_or(folder))
+}
+
 fn run_git_rev_parse(folder: &Path) -> Option<zellij_utils::session_index::GitInfo> {
     let output = run_background_command_blocking(BackgroundCommand {
         program: "git".to_owned(),
@@ -1164,6 +1173,24 @@ fn expand_home_with(path: &Path, home: Option<PathBuf>) -> PathBuf {
 mod tests {
     use super::*;
     use zellij_utils::session_index::SessionRow;
+
+    #[test]
+    fn network_folders_are_never_used_to_run_commands_in() {
+        assert_eq!(local_folder(Some(PathBuf::from("//evil.host/share"))), None);
+        assert_eq!(
+            local_folder(Some(PathBuf::from("\\\\evil.host\\share"))),
+            None
+        );
+        assert_eq!(
+            local_folder(Some(PathBuf::from("/home/me/project"))),
+            Some(PathBuf::from("/home/me/project"))
+        );
+        assert_eq!(
+            local_folder(Some(PathBuf::from("\\\\?\\C:\\me\\project"))),
+            Some(PathBuf::from("C:\\me\\project"))
+        );
+        assert_eq!(local_folder(None), None);
+    }
 
     fn ranked(name: &str, state: SessionState, tier: Option<usize>) -> RankedCandidate {
         RankedCandidate {
@@ -1241,6 +1268,31 @@ mod tests {
             Err(crate::background_jobs::BackgroundCommandError::TimedOut)
         ));
         assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_custom_fact_command_runs_in_the_platform_shell() {
+        let result = run_background_command_blocking(BackgroundCommand {
+            timeout: Some(Duration::from_secs(5)),
+            ..BackgroundCommand::shell("echo \"fact value\"")
+        })
+        .unwrap();
+        assert_eq!(result.exit_code, Some(0));
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(stdout.contains("fact value"), "{}", stdout);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_custom_fact_command_can_quote_its_program_and_arguments() {
+        let result = run_background_command_blocking(BackgroundCommand {
+            timeout: Some(Duration::from_secs(5)),
+            ..BackgroundCommand::shell(r#""%SystemRoot%\System32\where.exe" "cmd""#)
+        })
+        .unwrap();
+        assert_eq!(result.exit_code, Some(0));
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(stdout.to_lowercase().contains("cmd.exe"), "{}", stdout);
     }
 
     #[cfg(unix)]

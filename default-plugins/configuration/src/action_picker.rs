@@ -2,9 +2,9 @@ use kdl::{KdlDocument, KdlEntry, KdlNode, KdlValue};
 use zellij_tile::prelude::*;
 
 use crate::page::{
-    action_argument_range, action_display_text, is_click, is_move_key, is_plain, is_shift_tab,
-    mode_label, print_dim, short_action_text, truncate, typed, ColumnLayout, RowLook, RowScroll,
-    DIM,
+    action_argument_range, action_display_text, is_click, is_delete_key, is_move_key, is_plain,
+    is_shift_tab, mode_label, print_dim, short_action_text, truncate, typed, ColumnLayout, RowLook,
+    RowScroll, DIM,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +245,10 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
     plain("ToggleFocusNoUiFullscreen", "Fullscreen without any UI"),
     plain("TogglePaneFrames", "Show or hide pane frames"),
     plain(
+        "ToggleStackListOrientation",
+        "Show the focused stack's titles in a row or in a column",
+    ),
+    plain(
         "TogglePaneEmbedOrFloating",
         "Float or embed the focused pane",
     ),
@@ -363,6 +367,29 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
         "Set the pane frame style",
         &[positional("Style", ArgKind::Choice(FRAME_STYLES), true)],
     ),
+    with_args(
+        "ToggleBars",
+        "Show all bars if any are hidden, otherwise hide the named bars (all if none are named)",
+        &[ArgSpec {
+            name: "",
+            label: "Bars (eg. tab-bar status-bar)",
+            kind: ArgKind::Text,
+            place: ArgPlace::Rest,
+            required: false,
+        }],
+    ),
+    with_args(
+        "HideBars",
+        "Hide the named bars (all if none are named)",
+        &[ArgSpec {
+            name: "",
+            label: "Bars (eg. tab-bar status-bar)",
+            kind: ArgKind::Text,
+            place: ArgPlace::Rest,
+            required: false,
+        }],
+    ),
+    plain("ShowBars", "Show all hidden bars"),
     plain("ToggleMouseMode", "Turn mouse support on or off"),
     plain("SetDarkTheme", "Use the dark theme"),
     plain("SetLightTheme", "Use the light theme"),
@@ -407,7 +434,7 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
         "Show or hide the desktop app's tray icon until it restarts",
     ),
     plain(
-        "OpenSessionInWindow",
+        "OpenSessionInTerminal",
         "Open this session in a desktop window (it opens on the computer running Zellij)",
     ),
     plain("MarkPaneSeen", "Clear past events of the focused pane"),
@@ -499,7 +526,7 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
     ),
     menu_only(
         "TogglePaneEmbedOrFloatingByPaneId",
-        "Float or embed the clicked pane",
+        "Make the clicked pane floating or tiled",
         &[],
     ),
     menu_only("TogglePanePinnedByPaneId", "Pin the clicked pane", &[]),
@@ -513,6 +540,16 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
     menu_only(
         "IgnorePaneOutputByPaneId",
         "Ignore new output of the clicked pane",
+        &[],
+    ),
+    menu_only(
+        "ToggleStackListOrientationByPaneId",
+        "Show the clicked stack's titles in a row or in a column (stack titles only)",
+        &[],
+    ),
+    menu_only(
+        "PasteFromClipboardByPaneId",
+        "Paste the clipboard into the clicked pane (desktop app only)",
         &[],
     ),
     menu_only(
@@ -577,6 +614,14 @@ pub const ACTION_SPECS: &[ActionSpec] = &[
             ArgKind::Choice(RESIZE_DIRECTIONS),
             true,
         )],
+    ),
+    mouse_only(
+        "DrawFloatingPane",
+        "Drag a rectangle to open a floating pane in it",
+        &[
+            positional("Plugin (empty for a terminal)", ArgKind::Text, false),
+            config_pairs(),
+        ],
     ),
     mouse_only("PassToApp", "Send the event to the app in the pane", &[]),
     mouse_only("Ignore", "Do nothing", &[]),
@@ -1295,7 +1340,7 @@ impl ActionPicker {
         {
             self.actions.swap(self.selected, self.selected - 1);
             self.selected -= 1;
-        } else if is_plain(key, BareKey::Delete) && self.selected < self.actions.len() {
+        } else if is_delete_key(key) && self.selected < self.actions.len() {
             self.actions.remove(self.selected);
             self.selected = self.selected.min(self.row_count() - 1);
         } else if typed(key, 'a') {

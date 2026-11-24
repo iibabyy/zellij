@@ -10,6 +10,7 @@ pub mod os_input_output;
 pub mod output;
 pub mod panes;
 pub mod tab;
+pub mod vt_parser;
 
 pub mod attention;
 pub mod background_jobs;
@@ -54,7 +55,7 @@ use zellij_utils::pane_size::Size;
 
 use zellij_utils::input::cli_assets::CliAssets;
 use zellij_utils::input::options::{PaneFrameStyle, DEFAULT_WORD_SEPARATORS};
-use zellij_utils::input::window::WindowSettings;
+use zellij_utils::input::terminal::TerminalSettings;
 
 use wasmi::Engine;
 
@@ -102,7 +103,8 @@ use zellij_utils::{
         theme::{Theme, Themes},
     },
     ipc::{
-        ClientAttributes, ClientToServerMsg, ExitReason, IpcReceiverWithContext, ServerToClientMsg,
+        ClientAttributes, ClientToServerMsg, ExitReason, IpcReceiveError, IpcReceiverWithContext,
+        ServerToClientMsg,
     },
     shared::web_server_base_url,
 };
@@ -111,9 +113,11 @@ pub use zellij_utils::data::ClientId;
 
 pub(crate) type SharedKeybinds = Arc<zellij_utils::data::KeybindsVec>;
 
+#[cfg(not(windows))]
 const ACCEPT_ERROR_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
 
 const PRE_HANDSHAKE_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const UNREADABLE_FIRST_MESSAGE_ERROR: &str = "This session could not read the request. It may be running a different version of Zellij that does not support it.";
 
 /// Instructions related to server-side application
 #[derive(Debug, Clone)]
@@ -165,7 +169,7 @@ pub enum ServerInstruction {
         write_config_to_disk: bool,
     },
     ConfigWrittenToDisk(Config),
-    WindowSettingsChanged(ClientId, Box<WindowSettings>),
+    TerminalSettingsChanged(ClientId, Box<TerminalSettings>),
     FontFamilies(ClientId, Vec<String>),
     AdoptSessionHistory(ClientId, zellij_utils::session_history::SessionHistory),
     HostTerminalThemeModeChanged(Option<ClientId>, HostTerminalThemeMode),
@@ -312,7 +316,9 @@ impl From<&ServerInstruction> for ServerContext {
             ServerInstruction::WebServerStarted(..) => ServerContext::WebServerStarted,
             ServerInstruction::FailedToStartWebServer(..) => ServerContext::FailedToStartWebServer,
             ServerInstruction::ConfigWrittenToDisk(..) => ServerContext::ConfigWrittenToDisk,
-            ServerInstruction::WindowSettingsChanged(..) => ServerContext::WindowSettingsChanged,
+            ServerInstruction::TerminalSettingsChanged(..) => {
+                ServerContext::TerminalSettingsChanged
+            },
             ServerInstruction::FontFamilies(..) => ServerContext::FontFamilies,
             ServerInstruction::AdoptSessionHistory(..) => ServerContext::AdoptSessionHistory,
             ServerInstruction::HostTerminalThemeModeChanged(..) => {
@@ -1093,28 +1099,34 @@ pub(crate) struct SessionMetaData {
     config_file_path: Option<PathBuf>,
     config_file: ConfigFileState,
     applied_env: AppliedEnv,
-    sent_window_settings: HashMap<ClientId, WindowSettings>,
+    sent_terminal_settings: HashMap<ClientId, TerminalSettings>,
     font_families: HashMap<ClientId, Vec<String>>,
     pub live_sessions: crate::attention::peers::LiveSessions,
 }
 
 impl SessionMetaData {
-    fn send_window_settings_if_changed(&mut self, client_id: ClientId, config: &Config) {
-        let settings = WindowSettings::from_config(config);
-        if self.sent_window_settings.get(&client_id) == Some(&settings) {
+    fn send_terminal_settings_if_changed(&mut self, client_id: ClientId, config: &Config) {
+        let settings = TerminalSettings::from_config(config);
+        if self.sent_terminal_settings.get(&client_id) == Some(&settings) {
             return;
         }
-        self.sent_window_settings
+        self.sent_terminal_settings
             .insert(client_id, settings.clone());
         let _ = self
             .senders
-            .send_to_server(ServerInstruction::WindowSettingsChanged(
+            .send_to_server(ServerInstruction::TerminalSettingsChanged(
                 client_id,
                 Box::new(settings),
             ));
     }
+    fn send_saved_terminal_settings(&mut self, client_ids: &[ClientId]) {
+        let saved_config = self.session_configuration.saved_config.clone();
+        for client_id in client_ids {
+            self.send_terminal_settings_if_changed(*client_id, &saved_config);
+        }
+    }
     fn forget_window_client(&mut self, client_id: ClientId) {
-        self.sent_window_settings.remove(&client_id);
+        self.sent_terminal_settings.remove(&client_id);
         self.font_families.remove(&client_id);
     }
     fn config_snapshot_for(&self, client_id: ClientId) -> ConfigSnapshot {
@@ -1155,29 +1167,6 @@ impl SessionMetaData {
                 Some((client_keybinds, client_input_mode, default_input_mode))
             },
             _ => None,
-        }
-    }
-    pub fn live_view_release_keys(&self, client_id: &ClientId) -> Vec<KeyWithModifier> {
-        self.get_client_keybinds_and_mode(client_id)
-            .and_then(|(keybinds, mode, _)| keybinds.0.get(mode))
-            .map(|bindings| crate::pane_mirror::live_view::keys_bound_to_the_inbox(bindings))
-            .unwrap_or_default()
-    }
-    pub fn publish_live_view_release_keys(&self) {
-        let bound_keys: BTreeMap<ClientId, Vec<KeyWithModifier>> = self
-            .current_input_modes
-            .keys()
-            .map(|client_id| (*client_id, self.live_view_release_keys(client_id)))
-            .collect();
-        let changed = self
-            .live_view_captures
-            .lock()
-            .map(|mut captures| captures.publish_bound_keys(bound_keys))
-            .unwrap_or(false);
-        if changed {
-            let _ = self
-                .senders
-                .send_to_screen(ScreenInstruction::LiveViewReleaseKeysChanged);
         }
     }
     pub fn remove_key_passthrough_client(&mut self, client_id: ClientId) {
@@ -1247,7 +1236,7 @@ impl SessionMetaData {
         let mut new_plugin_config = None;
         let mut converted_keybinds: Vec<(Arc<Keybinds>, SharedKeybinds)> = vec![];
         for (client_id, new_config) in config_changes {
-            self.send_window_settings_if_changed(client_id, &new_config);
+            self.send_terminal_settings_if_changed(client_id, &new_config);
             self.follow_keybinds_dir(&new_config);
             self.sync_pane_env(new_config.env.inner());
             let pane_env = self.applied_env.pane_env();
@@ -1407,6 +1396,19 @@ impl SessionMetaData {
             ));
             let _ = self
                 .senders
+                .send_to_screen(ScreenInstruction::SetHiddenBarsNotification(
+                    new_config.options.hidden_bars_notification.unwrap_or(true),
+                ));
+            let _ = self
+                .senders
+                .send_to_screen(ScreenInstruction::SetModeHintsWhenBarsHidden(
+                    new_config
+                        .options
+                        .mode_hints_when_bars_hidden
+                        .unwrap_or(true),
+                ));
+            let _ = self
+                .senders
                 .send_to_screen(ScreenInstruction::SetAttentionConfig(
                     new_config.attention.clone(),
                 ));
@@ -1467,6 +1469,9 @@ impl Drop for SessionMetaData {
         if let Some(watcher) = self.config_file.keybinds_dir_watcher.as_mut() {
             watcher.stop();
         }
+        let _ = self
+            .senders
+            .send_to_screen(ScreenInstruction::SessionEnding);
         let _ = self.senders.send_to_pty(PtyInstruction::Exit);
         let _ = self.senders.send_to_screen(ScreenInstruction::Exit);
         let _ = self.senders.send_to_plugin(PluginInstruction::Exit);
@@ -1795,6 +1800,10 @@ impl AppliedEnv {
         pane_env
     }
 }
+
+#[cfg(test)]
+#[path = "unit/golden.rs"]
+pub(crate) mod golden;
 
 #[cfg(test)]
 mod env_sync_tests {
@@ -2737,7 +2746,7 @@ mod session_state_tests {
                 ..Default::default()
             },
             applied_env: AppliedEnv::default(),
-            sent_window_settings: HashMap::new(),
+            sent_terminal_settings: HashMap::new(),
             font_families: HashMap::new(),
             live_sessions: Default::default(),
         };
@@ -2764,16 +2773,16 @@ mod session_state_tests {
         (session_data, server_receiver)
     }
 
-    fn pushed_window_settings(
+    fn pushed_terminal_settings(
         server_receiver: &zellij_utils::channels::Receiver<(
             ServerInstruction,
             zellij_utils::errors::ErrorContext,
         )>,
-    ) -> Vec<(ClientId, WindowSettings)> {
+    ) -> Vec<(ClientId, TerminalSettings)> {
         server_receiver
             .try_iter()
             .filter_map(|(instruction, _)| match instruction {
-                ServerInstruction::WindowSettingsChanged(client_id, settings) => {
+                ServerInstruction::TerminalSettingsChanged(client_id, settings) => {
                     Some((client_id, *settings))
                 },
                 _ => None,
@@ -2807,24 +2816,24 @@ theme \"first\"
 ";
 
     #[test]
-    fn window_settings_are_pushed_only_when_they_or_the_theme_change() {
+    fn terminal_settings_are_pushed_only_when_they_or_the_theme_change() {
         let session_configuration = session_configuration_with_one_client(TWO_THEMES);
         let (session_data, server_receiver) = test_session_with_server(session_configuration);
 
-        reconfigure_session(&session_data, 1, "window { blur true; }", false);
-        let pushed = pushed_window_settings(&server_receiver);
+        reconfigure_session(&session_data, 1, "terminal { blur true; }", false);
+        let pushed = pushed_terminal_settings(&server_receiver);
         assert_eq!(pushed.len(), 1);
         assert_eq!(pushed[0].0, 1);
         assert_eq!(pushed[0].1.section.blur, Some(true));
 
         reconfigure_session(&session_data, 1, "simplified_ui true", false);
         assert!(
-            pushed_window_settings(&server_receiver).is_empty(),
+            pushed_terminal_settings(&server_receiver).is_empty(),
             "a change the window does not read was pushed to it"
         );
 
         reconfigure_session(&session_data, 1, "theme \"second\"", false);
-        let pushed = pushed_window_settings(&server_receiver);
+        let pushed = pushed_terminal_settings(&server_receiver);
         assert_eq!(pushed.len(), 1, "a new theme did not reach the window");
         assert_eq!(
             pushed[0]
@@ -2842,8 +2851,8 @@ theme \"first\"
     fn a_disconnected_window_is_forgotten_so_a_reconnect_is_told_again() {
         let session_configuration = session_configuration_with_one_client(TWO_THEMES);
         let (session_data, server_receiver) = test_session_with_server(session_configuration);
-        reconfigure_session(&session_data, 1, "window { blur true; }", false);
-        assert_eq!(pushed_window_settings(&server_receiver).len(), 1);
+        reconfigure_session(&session_data, 1, "terminal { blur true; }", false);
+        assert_eq!(pushed_terminal_settings(&server_receiver).len(), 1);
         session_data
             .write()
             .unwrap()
@@ -2862,12 +2871,12 @@ theme \"first\"
         {
             let session = session_data.read().unwrap();
             let session = session.as_ref().unwrap();
-            assert!(session.sent_window_settings.is_empty());
+            assert!(session.sent_terminal_settings.is_empty());
             assert!(session.font_families.is_empty());
         }
         reconfigure_session(&session_data, 1, "simplified_ui true", false);
         assert_eq!(
-            pushed_window_settings(&server_receiver).len(),
+            pushed_terminal_settings(&server_receiver).len(),
             1,
             "a window that reconnected was not told its settings"
         );
@@ -2902,53 +2911,6 @@ theme \"first\"
             session.config_snapshot_for(1).font_families,
             Vec::<String>::new(),
             "a client that listed no fonts was given another client's"
-        );
-    }
-
-    fn published_release_keys(config: &str) -> (Vec<KeyWithModifier>, Vec<KeyWithModifier>, bool) {
-        let (session_data, screen_receiver, _plugin_receiver) =
-            test_session(session_configuration_with_one_client(config), None);
-        let session = session_data.read().unwrap();
-        let session = session.as_ref().unwrap();
-        session.publish_live_view_release_keys();
-        let announced = screen_receiver.try_iter().any(|(instruction, _)| {
-            matches!(instruction, ScreenInstruction::LiveViewReleaseKeysChanged)
-        });
-        session.publish_live_view_release_keys();
-        assert!(
-            !screen_receiver.try_iter().any(|(instruction, _)| {
-                matches!(instruction, ScreenInstruction::LiveViewReleaseKeysChanged)
-            }),
-            "unchanged keys are not announced again"
-        );
-        let published = session.live_view_captures.lock().unwrap().bound_keys_of(1);
-        (published, session.live_view_release_keys(&1), announced)
-    }
-
-    #[test]
-    fn the_release_key_hint_comes_from_the_keys_the_route_thread_checks() {
-        use crate::pane_mirror::live_view::release_key_text_for;
-        let (published, checked, announced) = published_release_keys(
-            "keybinds {\n    normal {\n        bind \"Ctrl Alt y\" { ToggleSessionCard; }\n        bind \"Alt i\" { ToggleSessionCard; }\n    }\n}\n",
-        );
-        assert!(announced);
-        assert_eq!(
-            published, checked,
-            "the hint and the route thread use the same keys"
-        );
-        assert_eq!(published.len(), 3);
-        assert_eq!(release_key_text_for(published), "F9");
-        let (published, checked, _) = published_release_keys(
-            "keybinds clear-defaults=true {\n    normal {\n        bind \"Ctrl Alt y\" { ToggleSessionCard; }\n        bind \"Alt i\" { ToggleSessionCard; }\n    }\n}\n",
-        );
-        assert_eq!(published, checked);
-        assert_eq!(release_key_text_for(published), "Alt i");
-        let (published, checked, _) = published_release_keys("keybinds clear-defaults=true {\n}\n");
-        assert!(published.is_empty() && checked.is_empty());
-        assert_eq!(
-            release_key_text_for(published),
-            "F9",
-            "the desktop panel has no bindings and shows F9"
         );
     }
 
@@ -3369,7 +3331,18 @@ fn handle_new_connection(
     let _ = receiver.set_read_timeout(Some(PRE_HANDSHAKE_READ_TIMEOUT));
     let first_instruction = match receiver.try_recv_client_msg() {
         Ok((instruction, _err_ctx)) => instruction,
-        Err(_) => return Ok(()),
+        Err(IpcReceiveError::Undecodable) => {
+            answer_before_registration(
+                &receiver,
+                #[cfg(windows)]
+                reply_stream,
+                ServerToClientMsg::LogError {
+                    lines: vec![UNREADABLE_FIRST_MESSAGE_ERROR.to_owned()],
+                },
+            );
+            return Ok(());
+        },
+        Err(IpcReceiveError::Disconnected) => return Ok(()),
     };
     let _ = receiver.set_read_timeout(None);
 
@@ -3645,6 +3618,14 @@ impl ServerSocket {
             *path = new_path;
             return Ok(());
         }
+        if cfg!(windows) {
+            // A pipe keeps the name it was created with. Moving only its marker file would list
+            // the session under a name nobody can connect to, so it stays at its old path.
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "a named pipe can't be renamed, so the session keeps its socket",
+            ));
+        }
         let new_ownership = SocketOwnership::acquire(&new_path)?;
         if let Err(e) = std::fs::rename(&*path, &new_path) {
             new_ownership.release();
@@ -3742,6 +3723,23 @@ mod server_socket_tests {
         assert!(zellij_utils::consts::ipc_connect(&path).is_ok());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_renamed_server_keeps_its_pipe_and_marker_where_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_path = dir.path().join("old-name");
+        let new_path = dir.path().join("new-name");
+        let server = ServerSocket::new(old_path.clone());
+        let _listener = server.bind().unwrap();
+
+        assert!(server.rename(new_path.clone()).is_err());
+
+        assert_eq!(server.path(), old_path);
+        assert!(old_path.exists());
+        assert!(!new_path.exists());
+        assert!(zellij_utils::consts::ipc_connect(&old_path).is_ok());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_renamed_server_moves_its_socket_and_lock_and_removes_them_on_exit() {
@@ -3771,6 +3769,19 @@ mod server_socket_tests {
     }
 }
 
+fn adopt_desktop_display_env(host_terminal_env: &BTreeMap<String, String>) {
+    let Some(display_env) = zellij_utils::input::cli_assets::desktop_display_env(host_terminal_env)
+    else {
+        return;
+    };
+    for (name, value) in display_env {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+}
+
 pub fn start_server_impl(
     mut os_input: Box<dyn ServerOsApi>,
     socket_path: PathBuf,
@@ -3787,6 +3798,9 @@ pub fn start_server_impl(
         .file_name()
         .map(|f| f.to_string_lossy().to_string())
         .unwrap_or_default();
+    envs::set_session_id(&session_id);
+    let session_was_resurrected = !session_id.is_empty()
+        && zellij_utils::consts::session_layout_cache_file_name(&session_id).exists();
 
     let (to_server, server_receiver): ChannelWithContext<ServerInstruction> = channels::bounded(50);
     let to_server = SenderWithContext::new(to_server);
@@ -3808,6 +3822,7 @@ pub fn start_server_impl(
     let _ = thread::Builder::new()
         .name("server_listener".to_string())
         .spawn({
+            #[cfg(not(windows))]
             use interprocess::local_socket::prelude::*;
             #[cfg(unix)]
             use zellij_utils::shared::set_permissions;
@@ -3839,46 +3854,49 @@ pub fn start_server_impl(
                 #[cfg(unix)]
                 drop(set_permissions(&socket_path, 0o1700));
 
-                // On Windows, named pipes are half-duplex, so we need a separate
-                // reply pipe for server→client messages.
-                #[cfg(windows)]
-                let reply_listener = zellij_utils::consts::ipc_bind_reply(&socket_path).unwrap();
+                let route = |stream: interprocess::local_socket::Stream,
+                             #[cfg(windows)] reply_stream: interprocess::local_socket::Stream| {
+                    let os_input = os_input.clone();
+                    let session_data = session_data.clone();
+                    let session_state = session_state.clone();
+                    let to_server = to_server.clone();
+                    let spawn_result = thread::Builder::new()
+                        .name("server_router".to_string())
+                        .spawn(move || {
+                            handle_new_connection(
+                                session_data,
+                                session_state,
+                                os_input,
+                                to_server,
+                                stream,
+                                #[cfg(windows)]
+                                reply_stream,
+                            )
+                            .fatal()
+                        });
+                    if let Err(err) = spawn_result {
+                        log::error!("Failed to spawn router thread: {:?}", err);
+                    }
+                };
 
+                // On Windows, named pipes are half-duplex, so a connection has a separate reply
+                // pipe for server→client messages. Its two pipes are accepted separately and
+                // paired by the client process that connected them.
+                #[cfg(windows)]
+                {
+                    let reply_listener =
+                        zellij_utils::consts::ipc_bind_reply(&socket_path).unwrap();
+                    for (stream, reply_stream) in
+                        zellij_utils::pipe_pairs::accept_pairs(listener, reply_listener)
+                    {
+                        route(stream, reply_stream);
+                    }
+                }
+
+                #[cfg(not(windows))]
                 for stream in listener.incoming() {
                     match stream {
-                        Ok(stream) => {
-                            let os_input = os_input.clone();
-
-                            #[cfg(windows)]
-                            let reply_stream = match reply_listener.accept() {
-                                Ok(reply_stream) => reply_stream,
-                                Err(err) => {
-                                    log::error!("Failed to accept reply connection: {:?}", err);
-                                    continue;
-                                },
-                            };
-
-                            let session_data = session_data.clone();
-                            let session_state = session_state.clone();
-                            let to_server = to_server.clone();
-                            let spawn_result = thread::Builder::new()
-                                .name("server_router".to_string())
-                                .spawn(move || {
-                                    handle_new_connection(
-                                        session_data,
-                                        session_state,
-                                        os_input,
-                                        to_server,
-                                        stream,
-                                        #[cfg(windows)]
-                                        reply_stream,
-                                    )
-                                    .fatal()
-                                });
-                            if let Err(err) = spawn_result {
-                                log::error!("Failed to spawn router thread: {:?}", err);
-                            }
-                        },
+                        Ok(stream) => route(stream),
                         Err(err) => {
                             log::error!("Failed to accept connection: {:?}", err);
                             thread::sleep(ACCEPT_ERROR_BACKOFF);
@@ -3911,9 +3929,6 @@ pub fn start_server_impl(
                 );
             }
         }
-        if let Some(session_data) = session_data.read().unwrap().as_ref() {
-            session_data.publish_live_view_release_keys();
-        }
         let (instruction, mut err_ctx) = server_receiver.recv().unwrap();
         err_ctx.add_call(ContextType::IPCServer((&instruction).into()));
         match instruction {
@@ -3924,11 +3939,13 @@ pub fn start_server_impl(
                     _ => false,
                 };
                 let host_terminal_env = cli_assets.host_terminal_env.clone();
-                let in_desktop_window = host_terminal_env
-                    .contains_key(zellij_utils::input::cli_assets::DESKTOP_WINDOW_ENV_KEY);
+                adopt_desktop_display_env(&host_terminal_env);
+                let in_desktop_terminal = host_terminal_env
+                    .contains_key(zellij_utils::input::cli_assets::DESKTOP_TERMINAL_ENV_KEY);
                 let switch_context = cli_assets.switch_context.clone().unwrap_or_default();
                 let mut initial_panes = cli_assets.initial_panes.clone();
-                let (config, layout) = cli_assets.load_config_and_layout();
+                let (config, mut layout) = cli_assets.load_config_and_layout();
+                layout.populate_plugin_aliases_in_swap_layouts(&config.plugins);
                 let layout_is_welcome_screen = cli_assets.layout
                     == Some(LayoutInfo::BuiltIn("welcome".to_owned()))
                     || config.options.default_layout == Some(PathBuf::from("welcome"));
@@ -3944,25 +3961,27 @@ pub fn start_server_impl(
                     };
                 let created_from_welcome_screen = switch_context.startup_card
                     == Some(zellij_utils::input::attention::StartupCard::Never);
-                let should_launch_setup_wizard = session_may_show_setup(
-                    is_resumed_session,
-                    layout_is_welcome_screen,
-                    created_from_welcome_screen,
-                    initial_panes
-                        .as_ref()
-                        .map(|p| !p.is_empty())
-                        .unwrap_or(false),
-                )
-                    && zellij_utils::desktop_integration::platform::should_offer_setup(
-                        successfully_written_config,
-                    );
-
                 let runtime_config_options = match &cli_assets.configuration_options {
                     Some(configuration_options) => {
                         config.options.merge(configuration_options.clone())
                     },
                     None => config.options.clone(),
                 };
+
+                let should_launch_setup_wizard =
+                    runtime_config_options.show_setup_screen.unwrap_or(true)
+                        && session_may_show_setup(
+                            is_resumed_session,
+                            layout_is_welcome_screen,
+                            created_from_welcome_screen,
+                            initial_panes
+                                .as_ref()
+                                .map(|p| !p.is_empty())
+                                .unwrap_or(false),
+                        )
+                        && zellij_utils::desktop_integration::platform::should_offer_setup(
+                            successfully_written_config,
+                        );
 
                 let client_attributes = ClientAttributes {
                     size: cli_assets.terminal_window_size,
@@ -4011,6 +4030,10 @@ pub fn start_server_impl(
                 session
                     .session_configuration
                     .set_client_runtime_configuration(client_id, runtime_configuration);
+                let client_configuration = session
+                    .session_configuration
+                    .get_client_configuration(&client_id);
+                session.send_terminal_settings_if_changed(client_id, &client_configuration);
                 let default_input_mode = session
                     .session_configuration
                     .get_client_default_input_mode(&client_id);
@@ -4086,7 +4109,7 @@ pub fn start_server_impl(
                 } else {
                     onboarding_floating_pane(&Onboarding {
                         setup_wizard: should_launch_setup_wizard,
-                        in_desktop_window,
+                        in_desktop_terminal,
                         is_web_client,
                         show_release_notes: runtime_config_options.show_release_notes,
                         show_startup_tips: runtime_config_options.show_startup_tips,
@@ -4206,6 +4229,7 @@ pub fn start_server_impl(
                 };
                 let config = session_data.session_configuration.saved_config.clone();
                 let host_terminal_env = cli_assets.host_terminal_env.clone();
+                adopt_desktop_display_env(&host_terminal_env);
                 let is_a_reattach = !session_state
                     .read()
                     .unwrap()
@@ -4293,6 +4317,7 @@ pub fn start_server_impl(
                 let client_configuration = session_data
                     .session_configuration
                     .get_client_configuration(&client_id);
+                session_data.send_terminal_settings_if_changed(client_id, &client_configuration);
                 if client_configuration.has_command_line_keybinds() {
                     session_data.propagate_configuration_changes(
                         vec![(client_id, client_configuration)],
@@ -4342,6 +4367,9 @@ pub fn start_server_impl(
                         terminal_size,
                     ))
                     .unwrap();
+                if let Some(session_data) = session_data.write().unwrap().as_mut() {
+                    session_data.send_saved_terminal_settings(&[client_id]);
+                }
             },
             ServerInstruction::UnblockInputThread => {
                 let client_ids = session_state.read().unwrap().client_ids();
@@ -4728,7 +4756,11 @@ pub fn start_server_impl(
                     client_id,
                     completion_tx,
                 ));
-                if switching_away && !command_was_run && !other_clients_attached {
+                if switching_away
+                    && !command_was_run
+                    && !other_clients_attached
+                    && !session_was_resurrected
+                {
                     delete_session_on_exit = true;
                     let _ = to_server.send(ServerInstruction::KillSession);
                 }
@@ -4879,6 +4911,10 @@ pub fn start_server_impl(
             },
             ServerInstruction::ConfigWrittenToDisk(new_config) => {
                 apply_new_saved_config(new_config, &session_data);
+                let watcher_ids = session_state.read().unwrap().watcher_client_ids();
+                if let Some(session_data) = session_data.write().unwrap().as_mut() {
+                    session_data.send_saved_terminal_settings(&watcher_ids);
+                }
                 let client_ids = session_state.read().unwrap().client_ids();
                 for client_id in client_ids {
                     send_to_client!(
@@ -4911,11 +4947,11 @@ pub fn start_server_impl(
                     );
                 }
             },
-            ServerInstruction::WindowSettingsChanged(client_id, settings) => {
+            ServerInstruction::TerminalSettingsChanged(client_id, settings) => {
                 send_to_client!(
                     client_id,
                     os_input,
-                    ServerToClientMsg::WindowSettingsChanged { settings },
+                    ServerToClientMsg::TerminalSettingsChanged { settings },
                     session_state,
                     session_data
                 );
@@ -5800,7 +5836,7 @@ fn init_session(
         live_view_captures,
         terminal_command_submitted: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         applied_env,
-        sent_window_settings: HashMap::new(),
+        sent_terminal_settings: HashMap::new(),
         font_families: HashMap::new(),
         live_sessions,
         config_file: ConfigFileState {
@@ -5829,7 +5865,7 @@ fn session_may_show_setup(
 
 struct Onboarding {
     setup_wizard: bool,
-    in_desktop_window: bool,
+    in_desktop_terminal: bool,
     is_web_client: bool,
     show_release_notes: Option<bool>,
     show_startup_tips: Option<bool>,
@@ -5839,8 +5875,8 @@ struct Onboarding {
 fn onboarding_floating_pane(onboarding: &Onboarding) -> Option<FloatingPaneLayout> {
     use zellij_utils::desktop_integration::{Flag, ReminderContext};
     let window_flag = |mut configuration: BTreeMap<String, String>| {
-        if onboarding.in_desktop_window {
-            configuration.insert("in_desktop_window".to_owned(), "true".to_owned());
+        if onboarding.in_desktop_terminal {
+            configuration.insert("in_desktop_terminal".to_owned(), "true".to_owned());
         }
         configuration
     };
@@ -5876,7 +5912,7 @@ fn onboarding_floating_pane(onboarding: &Onboarding) -> Option<FloatingPaneLayou
             )])),
         ));
     }
-    if onboarding.in_desktop_window && state.needs_welcome_card() {
+    if onboarding.in_desktop_terminal && state.needs_welcome_card() {
         let missing = state.missing_services.clone();
         let first_time = !state.has(Flag::WelcomeCardShown);
         let _ = zellij_utils::desktop_integration::update(|state| {
@@ -5898,7 +5934,7 @@ fn onboarding_floating_pane(onboarding: &Onboarding) -> Option<FloatingPaneLayou
         let reminders = ReminderContext {
             show_startup_tips: onboarding.show_startup_tips.unwrap_or(true),
             show_release_notes: onboarding.show_release_notes.unwrap_or(true),
-            inside_desktop_window: onboarding.in_desktop_window,
+            inside_desktop_terminal: onboarding.in_desktop_terminal,
             web_client: onboarding.is_web_client,
         };
         let mut configuration = BTreeMap::from([("is_startup_tip".to_owned(), "true".to_owned())]);

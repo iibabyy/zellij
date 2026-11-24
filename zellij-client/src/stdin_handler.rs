@@ -1,5 +1,5 @@
 use crate::keyboard_parser::{KittyKeyboardParser, KittyParseOutcome};
-use crate::os_input_output::ClientOsApi;
+use crate::os_input_output::{ClientOsApi, STDIN_EOF};
 #[cfg(windows)]
 use crate::os_input_output_windows::use_vt_path;
 use crate::stdin_ansi_parser::{HostReply, PendingPartial, StdinAnsiParser};
@@ -135,10 +135,17 @@ pub(crate) fn stdin_loop(
                         // Strip + classify any host-reply sequences
                         // continuously. The residue is the byte stream
                         // the keyboard parser should see.
-                        let parse_output = {
+                        let (parse_output, exit_draining) = {
                             let mut p = stdin_ansi_parser.lock().unwrap();
-                            p.feed(&buf)
+                            let parse_output = p.feed(&buf);
+                            (parse_output, p.is_exit_draining())
                         };
+                        if exit_draining {
+                            current_buffer.clear();
+                            needs_finalization = false;
+                            reply_in_progress_since = None;
+                            continue;
+                        }
                         if !parse_output.replies.is_empty() {
                             let _ = send_input_instructions.send(
                                 InputInstruction::AnsiStdinInstructions(parse_output.replies),
@@ -257,7 +264,12 @@ pub(crate) fn stdin_loop(
                         );
                     },
                     Err(e) => {
-                        if e == "Session ended" {
+                        if e == STDIN_EOF {
+                            log::info!("STDIN reached EOF, the host terminal is gone");
+                            let _ =
+                                send_input_instructions.send(InputInstruction::HostTerminalClosed);
+                            break;
+                        } else if e == "Session ended" {
                             log::debug!("Switched sessions, signing this thread off...");
                         } else {
                             log::error!("Failed to read from STDIN: {}", e);
@@ -268,6 +280,11 @@ pub(crate) fn stdin_loop(
                 }
             },
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                if stdin_ansi_parser.lock().unwrap().is_exit_draining() {
+                    needs_finalization = false;
+                    reply_in_progress_since = None;
+                    continue;
+                }
                 let pending = stdin_ansi_parser.lock().unwrap().pending_partial();
                 if pending.uses_reply_flush_guard() {
                     let elapsed = reply_in_progress_since

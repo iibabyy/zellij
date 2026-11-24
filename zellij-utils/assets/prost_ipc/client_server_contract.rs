@@ -154,7 +154,7 @@ pub struct RgbColor {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Action {
-    #[prost(oneof="action::ActionType", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 156, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 157, 158, 159, 160, 161, 162, 163, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187")]
+    #[prost(oneof="action::ActionType", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 156, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 157, 158, 159, 160, 161, 162, 163, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195")]
     pub action_type: ::core::option::Option<action::ActionType>,
 }
 /// Nested message and enum types in `Action`.
@@ -525,7 +525,7 @@ pub mod action {
         #[prost(message, tag="182")]
         ToggleTrayIcon(super::ToggleTrayIconAction),
         #[prost(message, tag="183")]
-        OpenSessionInWindow(super::OpenSessionInWindowAction),
+        OpenSessionInTerminal(super::OpenSessionInTerminalAction),
         #[prost(message, tag="184")]
         WaitForPaneExit(super::WaitForPaneExitAction),
         #[prost(message, tag="185")]
@@ -534,6 +534,22 @@ pub mod action {
         UndoRenameSession(super::UndoRenameSessionAction),
         #[prost(message, tag="187")]
         ToggleMirrorResize(super::ToggleMirrorResizeAction),
+        #[prost(message, tag="188")]
+        SetResurrectCommand(super::SetResurrectCommandAction),
+        #[prost(message, tag="189")]
+        ToggleBars(super::ToggleBarsAction),
+        #[prost(message, tag="190")]
+        HideBars(super::HideBarsAction),
+        #[prost(message, tag="191")]
+        ShowBars(super::ShowBarsAction),
+        #[prost(message, tag="192")]
+        HideBarByPaneId(super::HideBarByPaneIdAction),
+        #[prost(message, tag="193")]
+        PasteFromClipboardByPaneId(super::PasteFromClipboardByPaneIdAction),
+        #[prost(message, tag="194")]
+        ToggleStackListOrientation(super::ToggleStackListOrientationAction),
+        #[prost(message, tag="195")]
+        ToggleStackListOrientationByPaneId(super::ToggleStackListOrientationByPaneIdAction),
     }
 }
 // Action message definitions (all 92 variants)
@@ -652,6 +668,10 @@ pub struct ToggleFocusNoUiFullscreenAction {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct TogglePaneFramesAction {
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ToggleStackListOrientationAction {
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1415,6 +1435,10 @@ pub struct CliPipeAction {
     pub popup: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(bool, tag="14")]
     pub popup_no_focus: bool,
+    #[prost(bool, tag="15")]
+    pub popup_capture_all_keys: bool,
+    #[prost(string, optional, tag="16")]
+    pub popup_outside_click: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1481,6 +1505,46 @@ pub struct SetPaneColorAction {
     pub fg: ::core::option::Option<::prost::alloc::string::String>,
     #[prost(string, optional, tag="3")]
     pub bg: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ResurrectCommand {
+    #[prost(string, tag="1")]
+    pub command: ::prost::alloc::string::String,
+    #[prost(string, repeated, tag="2")]
+    pub args: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(string, optional, tag="3")]
+    pub cwd: ::core::option::Option<::prost::alloc::string::String>,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SetResurrectCommandAction {
+    #[prost(message, optional, tag="1")]
+    pub pane_id: ::core::option::Option<PaneId>,
+    #[prost(message, optional, tag="2")]
+    pub resurrect: ::core::option::Option<ResurrectCommand>,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ToggleBarsAction {
+    #[prost(string, repeated, tag="1")]
+    pub bars: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct HideBarsAction {
+    #[prost(string, repeated, tag="1")]
+    pub bars: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ShowBarsAction {
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct HideBarByPaneIdAction {
+    #[prost(message, optional, tag="1")]
+    pub pane_id: ::core::option::Option<PaneId>,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1806,9 +1870,11 @@ pub struct TiledPaneLayout {
     pub border_style: ::core::option::Option<BorderStyleOverride>,
     #[prost(bool, optional, tag="17")]
     pub attention_muted: ::core::option::Option<bool>,
-    /// NOTE: run_instructions_to_ignore is not represented here because it's a field used only inside the server itself and not part of the server/client contract
     #[prost(bool, optional, tag="18")]
     pub ignore_output: ::core::option::Option<bool>,
+    /// NOTE: run_instructions_to_ignore is not represented here because it's a field used only inside the server itself and not part of the server/client contract
+    #[prost(string, optional, tag="19")]
+    pub stack_orientation: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -2272,7 +2338,17 @@ pub struct Options {
     pub mirror_resizes_source_pane: ::core::option::Option<bool>,
     #[prost(string, optional, tag="84")]
     pub live_view_release_key: ::core::option::Option<::prost::alloc::string::String>,
-    #[prost(bool, optional, tag="85")]
+    #[prost(string, optional, tag="85")]
+    pub bars_hidden_on_start: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(bool, optional, tag="86")]
+    pub hidden_bars_notification: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag="87")]
+    pub mode_hints_when_bars_hidden: ::core::option::Option<bool>,
+    #[prost(string, optional, tag="88")]
+    pub stacked_pane_list_orientation: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(bool, optional, tag="89")]
+    pub show_setup_screen: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag="90")]
     pub resurrect_with_shell: ::core::option::Option<bool>,
 }
 /// Pane-targeting action messages
@@ -2569,7 +2645,19 @@ pub struct ToggleTrayIconAction {
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct OpenSessionInWindowAction {
+pub struct OpenSessionInTerminalAction {
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PasteFromClipboardByPaneIdAction {
+    #[prost(message, optional, tag="1")]
+    pub pane_id: ::core::option::Option<PaneId>,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ToggleStackListOrientationByPaneIdAction {
+    #[prost(message, optional, tag="1")]
+    pub pane_id: ::core::option::Option<PaneId>,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -2658,6 +2746,18 @@ pub struct PaneAttention {
     pub watched: bool,
     #[prost(bool, tag="11")]
     pub from_watch: bool,
+    #[prost(message, optional, tag="12")]
+    pub remembered: ::core::option::Option<RememberedStatus>,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RememberedStatus {
+    #[prost(enumeration="AttentionStatus", tag="1")]
+    pub status: i32,
+    #[prost(string, tag="2")]
+    pub text: ::prost::alloc::string::String,
+    #[prost(uint64, tag="3")]
+    pub since_ms: u64,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -3946,7 +4046,7 @@ impl PreviewAnchor {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AppControlRequest {
-    #[prost(oneof="app_control_request::Request", tags="1, 2, 3, 4, 5, 6")]
+    #[prost(oneof="app_control_request::Request", tags="1, 2, 3, 4, 5, 6, 7")]
     pub request: ::core::option::Option<app_control_request::Request>,
 }
 /// Nested message and enum types in `AppControlRequest`.
@@ -3966,6 +4066,8 @@ pub mod app_control_request {
         Ping(super::AppPingRequest),
         #[prost(message, tag="6")]
         Describe(super::AppDescribeRequest),
+        #[prost(message, tag="7")]
+        QuitApp(super::AppQuitAppRequest),
     }
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
@@ -4010,6 +4112,24 @@ pub struct AppOpenWindowRequest {
     pub startup_mode: i32,
     #[prost(message, optional, tag="10")]
     pub layout: ::core::option::Option<LayoutInfo>,
+    #[prost(uint32, optional, tag="11")]
+    pub rows: ::core::option::Option<u32>,
+    #[prost(uint32, optional, tag="12")]
+    pub cols: ::core::option::Option<u32>,
+    #[prost(message, optional, tag="13")]
+    pub options: ::core::option::Option<Options>,
+    #[prost(string, optional, tag="14")]
+    pub token: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(bool, tag="15")]
+    pub remember: bool,
+    #[prost(bool, tag="16")]
+    pub forget: bool,
+    #[prost(string, optional, tag="17")]
+    pub ca_cert: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(bool, tag="18")]
+    pub insecure: bool,
+    #[prost(map="string, string", tag="19")]
+    pub env: ::std::collections::HashMap<::prost::alloc::string::String, ::prost::alloc::string::String>,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4039,6 +4159,10 @@ pub struct AppDescribeRequest {
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AppQuitAppRequest {
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct AppDoneReply {
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
@@ -4060,6 +4184,8 @@ pub struct AppStateReply {
     pub tray_icon: bool,
     #[prost(string, optional, tag="5")]
     pub focused_session: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag="6")]
+    pub version: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4145,7 +4271,7 @@ impl AppStartupMode {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ClientToServerMsg {
-    #[prost(oneof="client_to_server_msg::Message", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36")]
+    #[prost(oneof="client_to_server_msg::Message", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38")]
     pub message: ::core::option::Option<client_to_server_msg::Message>,
 }
 /// Nested message and enum types in `ClientToServerMsg`.
@@ -4225,6 +4351,10 @@ pub mod client_to_server_msg {
         PaneMirror(super::ClientPaneMirrorMsg),
         #[prost(message, tag="36")]
         AdoptSessionHistory(super::AdoptSessionHistoryMsg),
+        #[prost(message, tag="37")]
+        ClipboardPasteSupport(super::ClipboardPasteSupportMsg),
+        #[prost(message, tag="38")]
+        SubscribeToEvents(super::SubscribeToEventsMsg),
     }
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
@@ -4352,6 +4482,18 @@ pub struct SubscribeToPaneRendersMsg {
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SubscribeToEventsMsg {
+    #[prost(string, repeated, tag="1")]
+    pub event_types: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    #[prost(message, repeated, tag="2")]
+    pub pane_ids: ::prost::alloc::vec::Vec<PaneId>,
+    #[prost(uint32, repeated, tag="3")]
+    pub tab_ids: ::prost::alloc::vec::Vec<u32>,
+    #[prost(bool, tag="4")]
+    pub initial_state: bool,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct DesktopNotificationResponseMsg {
     #[prost(bytes="vec", tag="1")]
     pub raw_bytes: ::prost::alloc::vec::Vec<u8>,
@@ -4452,6 +4594,16 @@ pub struct SetMobileRenderPreferencesMsg {
 pub struct StructuredRenderSupportMsg {
     #[prost(bool, tag="1")]
     pub supported: bool,
+    #[prost(bool, tag="2")]
+    pub row_shifts: bool,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ClipboardPasteSupportMsg {
+    #[prost(bool, tag="1")]
+    pub supported: bool,
+    #[prost(string, optional, tag="2")]
+    pub shortcut: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -4684,7 +4836,7 @@ impl MirrorCloseReason {
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ServerToClientMsg {
-    #[prost(oneof="server_to_client_msg::Message", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26")]
+    #[prost(oneof="server_to_client_msg::Message", tags="1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28")]
     pub message: ::core::option::Option<server_to_client_msg::Message>,
 }
 /// Nested message and enum types in `ServerToClientMsg`.
@@ -4735,7 +4887,7 @@ pub mod server_to_client_msg {
         #[prost(message, tag="21")]
         HostThemeMode(super::HostThemeModeMsg),
         #[prost(message, tag="22")]
-        WindowSettings(super::WindowSettingsMsg),
+        TerminalSettings(super::TerminalSettingsMsg),
         #[prost(message, tag="23")]
         HostProgramStatus(super::HostProgramStatusMsg),
         #[prost(message, tag="24")]
@@ -4744,6 +4896,10 @@ pub mod server_to_client_msg {
         SessionPreview(super::SessionPreviewMsg),
         #[prost(message, tag="26")]
         PaneMirror(super::ServerPaneMirrorMsg),
+        #[prost(message, tag="27")]
+        PasteFromClipboard(super::PasteFromClipboardMsg),
+        #[prost(message, tag="28")]
+        SessionEvent(super::SessionEventMsg),
     }
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
@@ -4863,7 +5019,7 @@ pub struct ConfigFileUpdatedMsg {
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
-pub struct WindowSettingsMsg {
+pub struct TerminalSettingsMsg {
     #[prost(string, tag="1")]
     pub settings_json: ::prost::alloc::string::String,
 }
@@ -4895,6 +5051,12 @@ pub struct SubscribedPaneClosedMsg {
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SessionEventMsg {
+    #[prost(string, tag="1")]
+    pub json: ::prost::alloc::string::String,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ForwardQueryToHostMsg {
     #[prost(uint32, tag="1")]
     pub token: u32,
@@ -4902,6 +5064,12 @@ pub struct ForwardQueryToHostMsg {
     pub query_bytes: ::prost::alloc::vec::Vec<u8>,
     #[prost(bool, tag="3")]
     pub resolve_async: bool,
+}
+#[allow(clippy::derive_partial_eq_without_eq)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct PasteFromClipboardMsg {
+    #[prost(message, optional, tag="1")]
+    pub pane_id: ::core::option::Option<PaneId>,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]

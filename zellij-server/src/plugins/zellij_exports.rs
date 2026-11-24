@@ -22,7 +22,6 @@ use std::{
 };
 use tokio::sync::oneshot;
 use wasmi::{Caller, Linker};
-use zellij_utils::consts::ipc_connect;
 use zellij_utils::data::{
     BorderStyleOverride, BreakPanesToNewTabResponse, BreakPanesToTabWithIdResponse,
     BreakPanesToTabWithIndexResponse, CommandType, ConfigSnapshot, ConnectToSession,
@@ -48,7 +47,6 @@ use zellij_utils::data::{
 };
 use zellij_utils::home::default_layout_dir;
 use zellij_utils::input::permission::PermissionCache;
-use zellij_utils::ipc::{ClientToServerMsg, IpcSenderWithContext};
 use zellij_utils::sessions::generate_random_name as generate_random_name_impl;
 use zellij_utils::sessions::validate_session_folder_name;
 #[cfg(feature = "web_server_capability")]
@@ -130,18 +128,21 @@ use zellij_utils::plugin_api::plugin_command::{
 
 macro_rules! apply_action {
     ($action:ident, $error_message:ident, $env: ident) => {
-        match route_action(
-            $action,
-            acting_client(&$env),
-            None,
-            source_pane(&$env),
-            $env.senders.clone(),
-            $env.default_shell.clone(),
-            None,
-            $env.default_mode.clone(),
-            None,
-            false,
-        ) {
+        match {
+            let _blocking_call_guard = BlockingCallGuard::new(&$env);
+            route_action(
+                $action,
+                acting_client(&$env),
+                None,
+                source_pane(&$env),
+                $env.senders.clone(),
+                $env.default_shell.clone(),
+                None,
+                $env.default_mode.clone(),
+                None,
+                false,
+            )
+        } {
             Ok((_, result)) => result,
             Err(e) => {
                 log::error!("{}: {:?}", $error_message(), e);
@@ -149,6 +150,31 @@ macro_rules! apply_action {
             },
         }
     };
+}
+
+struct BlockingCallGuard {
+    in_blocking_call: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl BlockingCallGuard {
+    fn new(env: &PluginEnv) -> Self {
+        let in_blocking_call = env
+            .shared
+            .as_ref()
+            .map(|shared| shared.in_blocking_call.clone());
+        if let Some(in_blocking_call) = &in_blocking_call {
+            in_blocking_call.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        BlockingCallGuard { in_blocking_call }
+    }
+}
+
+impl Drop for BlockingCallGuard {
+    fn drop(&mut self) {
+        if let Some(in_blocking_call) = &self.in_blocking_call {
+            in_blocking_call.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
 }
 
 fn translate_plugin_path(env: &PluginEnv, path: PathBuf) -> PathBuf {
@@ -530,7 +556,7 @@ fn session_pane_command(
         });
 }
 
-fn open_session_window(env: &PluginEnv, request: zellij_utils::data::SessionWindowRequest) {
+fn open_session_terminal(env: &PluginEnv, request: zellij_utils::data::SessionTerminalRequest) {
     let creates_a_session = request.creates_a_session();
     let mut layout_holder = ConnectToSession {
         layout: request.layout.clone(),
@@ -545,7 +571,7 @@ fn open_session_window(env: &PluginEnv, request: zellij_utils::data::SessionWind
         .map(|c| translate_plugin_path(env, c))
         .or_else(|| creates_a_session.then(|| env.plugin_cwd.clone()));
     let _ = std::thread::Builder::new()
-        .name("open_session_window".to_owned())
+        .name("open_session_terminal".to_owned())
         .spawn(move || {
             let request = zellij_utils::app_control::OpenWindowRequest {
                 create: request.new_window || request.session_name.is_none(),
@@ -582,14 +608,32 @@ fn get_saved_session_preview(env: &PluginEnv, name: String) {
         });
 }
 
+fn may_change_desktop_integration(location: &RunPluginLocation) -> bool {
+    matches!(location, RunPluginLocation::Zellij(_))
+}
+
 fn desktop_integration(env: &PluginEnv, request: String) {
     let send_plugin_instructions = env.senders.to_plugin.clone();
     let plugin_id = env.plugin_id;
     let client_id = acting_client(env);
+    let allowed = may_change_desktop_integration(&env.plugin.location);
+    if !allowed {
+        log::warn!(
+            "Ignoring a desktop integration request from {}: only built-in plugins may make it",
+            env.plugin.location.display()
+        );
+    }
     let _ = std::thread::Builder::new()
         .name("desktop_integration".to_owned())
         .spawn(move || {
-            let response = crate::desktop_app::desktop_integration(&request);
+            let response = if allowed {
+                crate::desktop_app::desktop_integration(&request)
+            } else {
+                zellij_utils::desktop_integration::Response::Error(
+                    "Only built-in plugins may change the desktop integration".to_owned(),
+                )
+                .to_json()
+            };
             if let Some(sender) = send_plugin_instructions {
                 let _ = sender.send(PluginInstruction::Update(vec![(
                     Some(plugin_id),
@@ -600,11 +644,35 @@ fn desktop_integration(env: &PluginEnv, request: String) {
         });
 }
 
+fn register_settings_entry(env: &PluginEnv, title: String) {
+    let plugin_identity = (
+        env.plugin.location.clone(),
+        env.plugin.initial_userspace_configuration.clone(),
+    );
+    env.senders
+        .send_to_plugin(PluginInstruction::RegisterSettingsEntry {
+            plugin_id: env.plugin_id,
+            plugin_identity,
+            title,
+        })
+        .with_context(|| format!("failed to register a settings entry for {}", env.name()))
+        .non_fatal();
+}
+
+fn unregister_settings_entry(env: &PluginEnv) {
+    env.senders
+        .send_to_plugin(PluginInstruction::UnregisterSettingsEntry(env.plugin_id))
+        .with_context(|| format!("failed to unregister the settings entry of {}", env.name()))
+        .non_fatal();
+}
+
 fn set_popup_size(env: &mut PluginEnv, width: usize, height: usize) {
-    env.pending_popup_size = Some((width, height));
+    if env.shared.is_none() {
+        env.pending_popup_size = Some((width, height));
+    }
     env.senders
         .send_to_screen(ScreenInstruction::SetPopupSize {
-            plugin_id: env.plugin_id,
+            plugin_id: self_pane_id(env),
             width,
             height,
         })
@@ -703,8 +771,8 @@ fn host_run_plugin_command(mut caller: Caller<'_, PluginEnv>) {
                     PluginCommand::MarkAllSeen { session_name } => {
                         mark_all_seen(env, session_name)
                     },
-                    PluginCommand::OpenSessionWindow(request) => {
-                        open_session_window(env, request)
+                    PluginCommand::OpenSessionTerminal(request) => {
+                        open_session_terminal(env, request)
                     },
                     PluginCommand::WriteToSessionPane {
                         session_name,
@@ -761,6 +829,10 @@ fn host_run_plugin_command(mut caller: Caller<'_, PluginEnv>) {
                     PluginCommand::GetSavedSessionPreview(name) => {
                         get_saved_session_preview(env, name)
                     },
+                    PluginCommand::RegisterSettingsEntry(title) => {
+                        register_settings_entry(env, title)
+                    },
+                    PluginCommand::UnregisterSettingsEntry => unregister_settings_entry(env),
                     PluginCommand::DesktopIntegration(request) => {
                         desktop_integration(env, request)
                     },
@@ -986,6 +1058,13 @@ fn host_run_plugin_command(mut caller: Caller<'_, PluginEnv>) {
                     PluginCommand::SetPaneFrameStyle(pane_frame_style) => {
                         set_pane_frame_style(env, pane_frame_style)
                     },
+                    PluginCommand::ToggleBars(bars) => {
+                        apply_bars_action(env, Action::ToggleBars { bars })
+                    },
+                    PluginCommand::HideBars(bars) => {
+                        apply_bars_action(env, Action::HideBars { bars })
+                    },
+                    PluginCommand::ShowBars => apply_bars_action(env, Action::ShowBars),
                     PluginCommand::TogglePaneEmbedOrEject => toggle_pane_embed_or_eject(env),
                     PluginCommand::UndoRenamePane => undo_rename_pane(env),
                     PluginCommand::CloseFocus => close_focus(env),
@@ -1207,8 +1286,8 @@ fn host_run_plugin_command(mut caller: Caller<'_, PluginEnv>) {
                     PluginCommand::TogglePaneIdFullscreen(pane_id) => {
                         toggle_pane_id_fullscreen(env, pane_id.into())
                     },
-                    PluginCommand::TogglePaneEmbedOrEjectForPaneId(pane_id) => {
-                        toggle_pane_embed_or_eject_for_pane_id(env, pane_id.into())
+                    PluginCommand::TogglePaneEmbedOrEjectForPaneId(pane_id, show_and_focus) => {
+                        toggle_pane_embed_or_eject_for_pane_id(env, pane_id.into(), show_and_focus)
                     },
                     PluginCommand::CloseTabWithIndex(tab_index) => {
                         close_tab_with_index(env, tab_index)
@@ -4073,46 +4152,20 @@ fn delete_dead_session(session_name: String) -> Result<()> {
 }
 
 fn delete_all_dead_sessions() -> Result<()> {
-    use zellij_utils::consts::is_ipc_socket;
-    let mut live_sessions = vec![];
-    if let Ok(files) = std::fs::read_dir(&*ZELLIJ_SOCK_DIR) {
-        files.for_each(|file| {
-            if let Ok(file) = file {
-                if let Ok(file_name) = file.file_name().into_string() {
-                    if !zellij_utils::consts::is_app_socket_name(&file_name)
-                        && is_ipc_socket(&file.file_type().unwrap())
-                    {
-                        live_sessions.push(file_name);
-                    }
-                }
-            }
-        });
-    }
-    let dead_sessions: Vec<String> = match std::fs::read_dir(&*ZELLIJ_SESSION_INFO_CACHE_DIR) {
-        Ok(files_in_session_info_folder) => {
-            let files_that_are_folders = files_in_session_info_folder
-                .filter_map(|f| f.ok().map(|f| f.path()))
-                .filter(|f| f.is_dir());
-            files_that_are_folders
-                .filter_map(|folder_name| {
-                    let session_name = folder_name.file_name()?.to_str()?.to_owned();
-                    if live_sessions.contains(&session_name) {
-                        // this is not a dead session...
-                        return None;
-                    }
-                    Some(session_name)
-                })
-                .collect()
-        },
+    let index = match zellij_utils::session_index::SessionIndex::open_default() {
+        Ok(index) => Some(index),
         Err(e) => {
-            log::error!("Failed to read session info cache dir: {:?}", e);
-            vec![]
+            log::error!("Failed to open the session index: {}", e);
+            None
         },
     };
-    for session in dead_sessions {
-        delete_dead_session(session)?;
-    }
-    Ok(())
+    zellij_utils::session_index::delete_dead_sessions_in(
+        &ZELLIJ_SOCK_DIR,
+        &ZELLIJ_SESSION_INFO_CACHE_DIR,
+        index.as_ref(),
+    )
+    .map(|_| ())
+    .map_err(|e| anyhow!(e))
 }
 
 fn edit_scrollback(env: &PluginEnv) {
@@ -4281,6 +4334,11 @@ fn toggle_pane_frames(env: &PluginEnv) {
 fn set_pane_frame_style(env: &PluginEnv, pane_frame_style: PaneFrameStyle) {
     let error_msg = || format!("failed to set pane frame style in plugin {}", env.name());
     let action = Action::SetPaneFrameStyle(pane_frame_style);
+    apply_action!(action, error_msg, env);
+}
+
+fn apply_bars_action(env: &PluginEnv, action: Action) {
+    let error_msg = || format!("failed to change hidden bars in plugin {}", env.name());
     apply_action!(action, error_msg, env);
 }
 
@@ -4531,32 +4589,9 @@ fn kill_sessions(session_names: Vec<String>) {
     for session_name in session_names {
         let resolved = zellij_utils::sessions::resolve_session_socket_path(&session_name)
             .unwrap_or_else(|| ZELLIJ_SOCK_DIR.join(&session_name));
-        let path = &*resolved;
-        match ipc_connect(path) {
-            Ok(stream) => {
-                #[cfg(windows)]
-                {
-                    use zellij_utils::consts::ipc_connect_reply;
-                    use zellij_utils::ipc::{IpcReceiverWithContext, ServerToClientMsg};
-                    let reply = ipc_connect_reply(path);
-                    let _ = IpcSenderWithContext::<ClientToServerMsg>::new(stream)
-                        .send_client_msg(ClientToServerMsg::KillSession);
-                    if let Ok(reply_stream) = reply {
-                        let mut receiver: IpcReceiverWithContext<ServerToClientMsg> =
-                            IpcReceiverWithContext::new(reply_stream);
-                        let _ = receiver.recv_server_msg();
-                    }
-                }
-                #[cfg(not(windows))]
-                {
-                    let _ = IpcSenderWithContext::<ClientToServerMsg>::new(stream)
-                        .send_client_msg(ClientToServerMsg::KillSession);
-                }
-            },
-            Err(e) => {
-                log::error!("Failed to kill session {}: {:?}", session_name, e);
-            },
-        };
+        if let Err(e) = zellij_utils::sessions::send_kill_session(&resolved) {
+            log::error!("Failed to kill session {}: {:?}", session_name, e);
+        }
     }
 }
 
@@ -5998,10 +6033,13 @@ fn toggle_pane_id_fullscreen(env: &PluginEnv, pane_id: PaneId) {
         .send_to_screen(ScreenInstruction::TogglePaneIdFullscreen(pane_id));
 }
 
-fn toggle_pane_embed_or_eject_for_pane_id(env: &PluginEnv, pane_id: PaneId) {
-    let _ = env
-        .senders
-        .send_to_screen(ScreenInstruction::TogglePaneEmbedOrEjectForPaneId(pane_id));
+fn toggle_pane_embed_or_eject_for_pane_id(env: &PluginEnv, pane_id: PaneId, show_and_focus: bool) {
+    let instruction = if show_and_focus {
+        ScreenInstruction::MovePaneBetweenLayersForPaneId(pane_id, Some(acting_client(env)))
+    } else {
+        ScreenInstruction::TogglePaneEmbedOrEjectForPaneId(pane_id)
+    };
+    let _ = env.senders.send_to_screen(instruction);
 }
 
 fn close_tab_with_index(env: &PluginEnv, tab_index: usize) {
@@ -6568,6 +6606,11 @@ fn override_layout(
 // formatted as string from the plugin.
 fn report_panic(env: &PluginEnv, msg: &str) {
     log::error!("PANIC IN PLUGIN!\n\r{}", msg);
+    if env.shared.is_some() {
+        let _ = env
+            .senders
+            .send_to_plugin(PluginInstruction::UnregisterSettingsEntry(env.plugin_id));
+    }
     for pane_id in crash_pane_ids(env) {
         handle_plugin_crash(pane_id, msg.to_owned(), env.senders.clone());
     }
@@ -6695,12 +6738,14 @@ fn required_permission(command: &PluginCommand) -> Option<PermissionType> {
         },
         PluginCommand::MarkSessionPaneSeen { .. }
         | PluginCommand::MarkAllSeen { .. }
-        | PluginCommand::OpenSessionWindow(..)
+        | PluginCommand::OpenSessionTerminal(..)
         | PluginCommand::DesktopIntegration(..)
         | PluginCommand::ToggleSessionPaneMute { .. }
         | PluginCommand::ToggleSessionPaneIgnoreOutput { .. }
         | PluginCommand::ToggleSessionPaneWatch { .. }
-        | PluginCommand::FocusSessionPane { .. } => PermissionType::ChangeApplicationState,
+        | PluginCommand::FocusSessionPane { .. }
+        | PluginCommand::RegisterSettingsEntry(..)
+        | PluginCommand::UnregisterSettingsEntry => PermissionType::ChangeApplicationState,
         PluginCommand::CopyToClipboard(..) => PermissionType::WriteToClipboard,
         PluginCommand::SwitchTabTo(..)
         | PluginCommand::SwitchToMode(..)
@@ -6743,6 +6788,9 @@ fn required_permission(command: &PluginCommand) -> Option<PermissionType> {
         | PluginCommand::TogglePaneIdFullscreen(..)
         | PluginCommand::TogglePaneFrames
         | PluginCommand::SetPaneFrameStyle(..)
+        | PluginCommand::ToggleBars(..)
+        | PluginCommand::HideBars(..)
+        | PluginCommand::ShowBars
         | PluginCommand::ToggleFloatingPanes { .. }
         | PluginCommand::NewPane
         | PluginCommand::TogglePaneEmbedOrEject
@@ -6941,6 +6989,19 @@ mod prompt_tests {
             },
             other => panic!("unexpected {:?}", other),
         }
+    }
+
+    #[test]
+    fn only_built_in_plugins_may_change_the_desktop_integration() {
+        assert!(may_change_desktop_integration(&RunPluginLocation::Zellij(
+            PluginTag::new("configuration")
+        )));
+        assert!(!may_change_desktop_integration(&RunPluginLocation::File(
+            PathBuf::from("/tmp/configuration.wasm")
+        )));
+        assert!(!may_change_desktop_integration(&RunPluginLocation::Remote(
+            "https://example.com/configuration.wasm".to_owned()
+        )));
     }
 
     #[test]

@@ -70,6 +70,13 @@ pub fn initial_panes_from_cli(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ResurrectCommand {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum ResizeDirection {
     Left,
     Right,
@@ -267,6 +274,12 @@ pub enum Action {
     ToggleFocusNoUiFullscreen,
     /// Toggle frames around panes in the UI
     TogglePaneFrames,
+    /// Switch the focused stack between showing its titles in a column (vertical) and in a row
+    /// (horizontal)
+    ToggleStackListOrientation,
+    ToggleStackListOrientationByPaneId {
+        pane_id: PaneId,
+    },
     SetPaneFrameStyle(PaneFrameStyle),
     /// Toggle between sending text commands to all panes on the current tab and normal mode.
     ToggleActiveSyncTab,
@@ -417,6 +430,10 @@ pub enum Action {
         pane_id: PaneId,
         fg: Option<String>,
         bg: Option<String>,
+    },
+    SetResurrectCommand {
+        pane_id: PaneId,
+        resurrect: Option<ResurrectCommand>,
     },
     /// Detach session and exit
     Detach,
@@ -593,6 +610,10 @@ pub enum Action {
         popup: Option<crate::data::PipePopupPlacement>,
         #[serde(default)]
         popup_no_focus: bool,
+        #[serde(default)]
+        popup_capture_all_keys: bool,
+        #[serde(default)]
+        popup_outside_click: Option<crate::data::OutsideClick>,
     },
     KeybindPipe {
         name: Option<String>,
@@ -785,7 +806,10 @@ pub enum Action {
     GoToNextSession,
     GoToNextAttention,
     ToggleTrayIcon,
-    OpenSessionInWindow,
+    OpenSessionInTerminal,
+    PasteFromClipboardByPaneId {
+        pane_id: PaneId,
+    },
     WaitForPaneExit {
         pane_id: PaneId,
     },
@@ -799,6 +823,16 @@ pub enum Action {
     },
     WriteKeyToPaneId {
         key_with_modifier: Option<KeyWithModifier>,
+        pane_id: PaneId,
+    },
+    ToggleBars {
+        bars: Vec<String>,
+    },
+    HideBars {
+        bars: Vec<String>,
+    },
+    ShowBars,
+    HideBarByPaneId {
         pane_id: PaneId,
     },
 }
@@ -856,6 +890,10 @@ impl Action {
             Action::IgnorePaneOutputByPaneId { .. } => vec![Action::IgnorePaneOutput],
             Action::WatchPaneByPaneId { .. } => vec![Action::WatchPane],
             Action::MuteTabByTabId { .. } => vec![Action::MuteTab],
+            Action::ShowBars => vec![Action::ToggleBars { bars: vec![] }],
+            Action::HideBars { bars } if bars.is_empty() => {
+                vec![Action::ToggleBars { bars: vec![] }]
+            },
             Action::TogglePaneInGroupByPaneId { .. } => vec![Action::TogglePaneInGroup],
             Action::StartRenamePaneByPaneId { .. } => vec![
                 Action::SwitchToMode {
@@ -1018,17 +1056,15 @@ impl Action {
                         )
                     })?;
 
-                    #[cfg(not(target_family = "wasm"))]
-                    let bytes = key
-                        .serialize_kitty()
-                        .map(|s| s.into_bytes())
-                        .unwrap_or_else(Vec::new);
-
-                    #[cfg(target_family = "wasm")]
-                    let bytes = vec![];
-
                     match &pane_id {
                         Some(pane_id_str) => {
+                            #[cfg(not(target_family = "wasm"))]
+                            let bytes = key
+                                .serialize_non_kitty()
+                                .map(|s| s.into_bytes())
+                                .unwrap_or_else(Vec::new);
+                            #[cfg(target_family = "wasm")]
+                            let bytes = vec![];
                             let parsed_pane_id = PaneId::from_str(pane_id_str)
                                 .map_err(|_| format!(
                                     "Malformed pane id: {}, expecting either a bare integer (eg. 1), a terminal pane id (eg. terminal_1) or a plugin pane id (eg. plugin_1)",
@@ -1040,6 +1076,13 @@ impl Action {
                             });
                         },
                         None => {
+                            #[cfg(not(target_family = "wasm"))]
+                            let bytes = key
+                                .serialize_kitty()
+                                .map(|s| s.into_bytes())
+                                .unwrap_or_else(Vec::new);
+                            #[cfg(target_family = "wasm")]
+                            let bytes = vec![];
                             actions.push(Action::Write {
                                 key_with_modifier: Some(key),
                                 bytes,
@@ -1265,7 +1308,20 @@ impl Action {
                 None => Ok(vec![Action::ToggleFocusNoUiFullscreen]),
             },
             CliAction::TogglePaneFrames => Ok(vec![Action::TogglePaneFrames]),
+            CliAction::ToggleStackListOrientation { pane_id } => match pane_id {
+                Some(pane_id_str) => {
+                    let pane_id = PaneId::from_str(&pane_id_str)
+                        .map_err(|_| format!(
+                            "Malformed pane id: {pane_id_str}, expecting either a bare integer (eg. 1), a terminal pane id (eg. terminal_1) or a plugin pane id (eg. plugin_1)"
+                        ))?;
+                    Ok(vec![Action::ToggleStackListOrientationByPaneId { pane_id }])
+                },
+                None => Ok(vec![Action::ToggleStackListOrientation]),
+            },
             CliAction::SetPaneFrameStyle { style } => Ok(vec![Action::SetPaneFrameStyle(style)]),
+            CliAction::ToggleBars { bars } => Ok(vec![Action::ToggleBars { bars }]),
+            CliAction::HideBars { bars } => Ok(vec![Action::HideBars { bars }]),
+            CliAction::ShowBars => Ok(vec![Action::ShowBars]),
             CliAction::ToggleActiveSyncTab { tab_id } => match tab_id {
                 Some(id) => Ok(vec![Action::ToggleActiveSyncTabByTabId { id: id as u64 }]),
                 None => Ok(vec![Action::ToggleActiveSyncTab]),
@@ -1320,6 +1376,10 @@ impl Action {
                 // cwd should only be specified in a plugin alias if it was explicitly given to us,
                 // otherwise the current_dir might override a cwd defined in the alias itself
                 let alias_cwd = cwd.clone().map(|cwd| current_dir.join(cwd));
+                // Without a command, the pane runs the default shell. An explicit --cwd has
+                // to travel with it; otherwise the server uses the focused pane's folder.
+                let default_shell_in_cwd =
+                    alias_cwd.clone().map(RunCommandAction::default_shell_in);
                 let cwd = cwd
                     .map(|cwd| current_dir.join(cwd))
                     .or_else(|| Some(current_dir.clone()));
@@ -1356,7 +1416,7 @@ impl Action {
                             ..Default::default()
                         })
                     } else {
-                        None
+                        default_shell_in_cwd
                     };
 
                     let placement = if floating {
@@ -1519,7 +1579,7 @@ impl Action {
                 } else {
                     if floating {
                         Ok(vec![Action::NewFloatingPane {
-                            command: None,
+                            command: default_shell_in_cwd,
                             pane_name: name,
                             coordinates: FloatingPaneCoordinates::merge_border_style(
                                 FloatingPaneCoordinates::new(
@@ -1533,7 +1593,7 @@ impl Action {
                         }])
                     } else if in_place {
                         Ok(vec![Action::NewInPlacePane {
-                            command: None,
+                            command: default_shell_in_cwd,
                             pane_name: name,
                             near_current_pane,
                             no_focus,
@@ -1543,7 +1603,7 @@ impl Action {
                         }])
                     } else if stacked {
                         Ok(vec![Action::NewStackedPane {
-                            command: None,
+                            command: default_shell_in_cwd,
                             pane_name: name,
                             near_current_pane,
                             no_focus,
@@ -1552,7 +1612,7 @@ impl Action {
                     } else {
                         Ok(vec![Action::NewTiledPane {
                             direction,
-                            command: None,
+                            command: default_shell_in_cwd,
                             pane_name: name,
                             near_current_pane,
                             no_focus,
@@ -2172,6 +2232,8 @@ impl Action {
                 plugin_title,
                 popup,
                 popup_no_focus,
+                popup_capture_all_keys,
+                popup_outside_click,
             } => {
                 let current_dir = get_current_dir();
                 let cwd = plugin_cwd
@@ -2195,6 +2257,8 @@ impl Action {
                     skip_cache,
                     popup,
                     popup_no_focus,
+                    popup_capture_all_keys,
+                    popup_outside_click,
                 }])
             },
             CliAction::ListClients => Ok(vec![Action::ListClients]),
@@ -2427,6 +2491,49 @@ impl Action {
                         pane_id_str
                     )),
                 }
+            },
+            CliAction::SetResurrectCommand {
+                pane_id,
+                cwd,
+                clear,
+                mut command,
+            } => {
+                let pane_id_str = match pane_id {
+                    Some(id) => id,
+                    None => std::env::var("ZELLIJ_PANE_ID").map_err(|_| {
+                        "No --pane-id provided and ZELLIJ_PANE_ID is not set".to_string()
+                    })?,
+                };
+                let parsed_pane_id = PaneId::from_str(&pane_id_str).map_err(|_| {
+                    format!(
+                        "Malformed pane id: {}, expecting either a bare integer (eg. 1) or a terminal pane id (eg. terminal_1)",
+                        pane_id_str
+                    )
+                })?;
+                if matches!(parsed_pane_id, PaneId::Plugin(_)) {
+                    return Err(format!(
+                        "Pane {} is a plugin pane, a resurrect command can only be set for terminal panes",
+                        pane_id_str
+                    ));
+                }
+                let resurrect = if clear {
+                    None
+                } else {
+                    if command.is_empty() {
+                        return Err("A command is required unless --clear is given".to_string());
+                    }
+                    let cwd = cwd.map(|cwd| get_current_dir().join(cwd));
+                    let program = PathBuf::from(command.remove(0));
+                    Some(ResurrectCommand {
+                        command: program,
+                        args: command,
+                        cwd,
+                    })
+                };
+                Ok(vec![Action::SetResurrectCommand {
+                    pane_id: parsed_pane_id,
+                    resurrect,
+                }])
             },
             CliAction::Detach => Ok(vec![Action::Detach]),
             CliAction::SetDarkTheme => Ok(vec![Action::SetDarkTheme]),
@@ -4170,6 +4277,48 @@ mod tests {
         }
     }
 
+    // The command of the new pane action that `zellij action new-pane` sends, run from /tmp.
+    fn new_pane_command(
+        cwd: Option<&str>,
+        floating: bool,
+        blocking: bool,
+    ) -> Option<RunCommandAction> {
+        let mut cli_action = new_pane_cli_action(floating, None);
+        if let CliAction::NewPane {
+            cwd: cli_cwd,
+            blocking: cli_blocking,
+            ..
+        } = &mut cli_action
+        {
+            *cli_cwd = cwd.map(PathBuf::from);
+            *cli_blocking = blocking;
+        }
+        let actions =
+            Action::actions_from_cli(cli_action, Box::new(|| PathBuf::from("/tmp")), None).unwrap();
+        match actions.into_iter().next() {
+            Some(Action::NewTiledPane { command, .. })
+            | Some(Action::NewFloatingPane { command, .. })
+            | Some(Action::NewBlockingPane { command, .. }) => command,
+            other => panic!("Expected a new pane action, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn new_pane_with_a_cwd_and_no_command_asks_for_the_default_shell_there() {
+        for (floating, blocking) in [(false, false), (true, false), (false, true)] {
+            let command = new_pane_command(Some("project"), floating, blocking).unwrap();
+            assert!(command.requests_default_shell());
+            assert_eq!(command.cwd, Some(PathBuf::from("/tmp").join("project")));
+        }
+    }
+
+    #[test]
+    fn new_pane_without_a_cwd_or_command_leaves_the_folder_to_the_server() {
+        for (floating, blocking) in [(false, false), (true, false), (false, true)] {
+            assert_eq!(new_pane_command(None, floating, blocking), None);
+        }
+    }
+
     #[test]
     fn test_new_floating_pane_with_border_style() {
         let result = Action::actions_from_cli(
@@ -4776,5 +4925,86 @@ mod tests {
             },
             _ => panic!("Expected NewFloatingPluginPane action"),
         }
+    }
+
+    fn set_resurrect_command_from_cli(
+        pane_id: Option<&str>,
+        cwd: Option<&str>,
+        clear: bool,
+        command: Vec<&str>,
+    ) -> Result<Vec<Action>, String> {
+        let cli_action = CliAction::SetResurrectCommand {
+            pane_id: pane_id.map(|p| p.to_string()),
+            cwd: cwd.map(PathBuf::from),
+            clear,
+            command: command.into_iter().map(|c| c.to_string()).collect(),
+        };
+        Action::actions_from_cli(cli_action, Box::new(|| PathBuf::from("/tmp")), None)
+    }
+
+    #[test]
+    fn test_set_resurrect_command_with_pane_id() {
+        let actions = set_resurrect_command_from_cli(
+            Some("terminal_4"),
+            None,
+            false,
+            vec!["opencode", "-s", "ses_abc"],
+        )
+        .unwrap();
+        assert_eq!(
+            actions,
+            vec![Action::SetResurrectCommand {
+                pane_id: PaneId::Terminal(4),
+                resurrect: Some(ResurrectCommand {
+                    command: PathBuf::from("opencode"),
+                    args: vec!["-s".to_string(), "ses_abc".to_string()],
+                    cwd: None,
+                }),
+            }]
+        );
+    }
+
+    #[test]
+    fn test_set_resurrect_command_resolves_cwd() {
+        let actions =
+            set_resurrect_command_from_cli(Some("4"), Some("project"), false, vec!["opencode"])
+                .unwrap();
+        assert_eq!(
+            actions,
+            vec![Action::SetResurrectCommand {
+                pane_id: PaneId::Terminal(4),
+                resurrect: Some(ResurrectCommand {
+                    command: PathBuf::from("opencode"),
+                    args: vec![],
+                    cwd: Some(PathBuf::from("/tmp/project")),
+                }),
+            }]
+        );
+    }
+
+    #[test]
+    fn test_set_resurrect_command_clear() {
+        let actions =
+            set_resurrect_command_from_cli(Some("terminal_4"), None, true, vec![]).unwrap();
+        assert_eq!(
+            actions,
+            vec![Action::SetResurrectCommand {
+                pane_id: PaneId::Terminal(4),
+                resurrect: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn test_set_resurrect_command_rejects_plugin_pane() {
+        let result =
+            set_resurrect_command_from_cli(Some("plugin_2"), None, false, vec!["opencode"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_set_resurrect_command_rejects_malformed_pane_id() {
+        let result = set_resurrect_command_from_cli(Some("nope"), None, false, vec!["opencode"]);
+        assert!(result.is_err());
     }
 }

@@ -13,7 +13,7 @@ use zellij_client::{
 use zellij_utils::sessions::{
     assert_dead_session, assert_session, assert_session_ne, delete_session as delete_session_impl,
     generate_unique_session_name, get_active_session, get_resurrectable_sessions, get_sessions,
-    kill_session as kill_session_impl, ActiveSession,
+    kill_session as kill_session_impl, this_panes_session, ActiveSession, PaneSession,
 };
 
 #[cfg(feature = "web_server_capability")]
@@ -166,21 +166,25 @@ pub(crate) fn start_server(path: PathBuf, debug: bool) {
     start_server_impl(Box::new(os_input), path);
 }
 
-#[cfg(feature = "window")]
+#[cfg(feature = "terminal")]
 fn register_app_starter() {
-    zellij_server::set_app_starter(Box::new(start_window_app));
+    if zellij_terminal::OPENS_WINDOWS {
+        zellij_server::set_app_starter(Box::new(start_terminal_app));
+    }
 }
 
-#[cfg(not(feature = "window"))]
+#[cfg(not(feature = "terminal"))]
 fn register_app_starter() {}
 
-#[cfg(feature = "window")]
-fn start_window_app(request: &zellij_utils::app_control::OpenWindowRequest) -> Result<(), String> {
+#[cfg(feature = "terminal")]
+fn start_terminal_app(
+    request: &zellij_utils::app_control::OpenWindowRequest,
+) -> Result<(), String> {
     use std::process::{Command, Stdio};
     let program = std::env::current_exe()
         .map_err(|e| format!("Zellij could not find its own program file: {}", e))?;
     let mut command = Command::new(program);
-    command.arg("window");
+    command.arg("terminal");
     if let Some(session) = &request.session {
         command.arg(session);
         if request.create {
@@ -208,16 +212,16 @@ fn start_window_app(request: &zellij_utils::app_control::OpenWindowRequest) -> R
     Ok(())
 }
 
-#[cfg(feature = "window")]
-pub(crate) fn start_window(args: zellij_utils::cli::WindowArgs, opts: CliArgs) {
-    if let Err(e) = zellij_window::run(args, opts) {
+#[cfg(feature = "terminal")]
+pub(crate) fn start_terminal(args: zellij_utils::cli::TerminalArgs, opts: CliArgs) {
+    if let Err(e) = zellij_terminal::run(args, opts) {
         eprintln!("{:?}", e);
         process::exit(1);
     }
 }
 
-#[cfg(not(feature = "window"))]
-pub(crate) fn start_window(_args: zellij_utils::cli::WindowArgs, _opts: CliArgs) {
+#[cfg(not(feature = "terminal"))]
+pub(crate) fn start_terminal(_args: zellij_utils::cli::TerminalArgs, _opts: CliArgs) {
     eprintln!("This Zellij was built without the window feature.");
     process::exit(1);
 }
@@ -266,16 +270,11 @@ pub(crate) fn run_setup_actions(setup: &zellij_utils::setup::Setup, opts: &CliAr
                     eprintln!("  Run again with --replace-existing to replace it.");
                 }
             }
-            #[cfg(all(feature = "window", windows))]
-            if !plan.remove.is_empty() {
-                match zellij_window::unregister_app() {
-                    Ok(removed) => {
-                        for removed in removed {
-                            println!("  Removed {}", removed);
-                        }
-                    },
-                    Err(e) => eprintln!("  {:?}", e),
-                }
+        }
+        #[cfg(windows)]
+        if actions.uninstall_desktop_entry {
+            for line in platform::forget_app() {
+                println!("  {}", line);
             }
         }
     }
@@ -538,6 +537,12 @@ pub(crate) fn send_action_to_session(
             },
         }
     }
+    if requested_session_name.is_none() {
+        if let Some(session_name) = session_of_this_pane(1) {
+            attach_with_cli_client(cli_action, &session_name, config);
+            return;
+        }
+    }
     match get_active_session() {
         ActiveSession::None => {
             eprintln!("There is no active session!");
@@ -588,7 +593,48 @@ pub(crate) fn subscribe_to_session(
     requested_session_name: Option<String>,
     _config: Option<Config>,
 ) {
-    let session_name = match get_active_session() {
+    let session_name = session_to_subscribe_from_here(requested_session_name);
+    let os_input = get_os_input(zellij_client::os_input_output::get_cli_client_os_input);
+    zellij_client::cli_client::start_subscribe_client(
+        Box::new(os_input),
+        &session_name,
+        subscribe_cli,
+    );
+}
+
+pub(crate) fn stream_session_events(
+    events_cli: zellij_utils::cli::EventsCli,
+    requested_session_name: Option<String>,
+) {
+    let session_name = session_to_subscribe_from_here(requested_session_name);
+    let os_input = get_os_input(zellij_client::os_input_output::get_cli_client_os_input);
+    zellij_client::cli_client::start_events_client(Box::new(os_input), &session_name, events_cli);
+}
+
+fn session_to_subscribe_from_here(requested_session_name: Option<String>) -> String {
+    match requested_session_name
+        .is_none()
+        .then(|| session_of_this_pane(1))
+        .flatten()
+    {
+        Some(session_name) => session_name,
+        None => session_to_subscribe_to(requested_session_name),
+    }
+}
+
+pub(crate) fn session_of_this_pane(exit_code: i32) -> Option<String> {
+    match this_panes_session() {
+        PaneSession::Running(session_name) => Some(session_name),
+        PaneSession::Ended(session_name) => {
+            eprintln!("{}", PaneSession::ended_message(&session_name));
+            process::exit(exit_code);
+        },
+        PaneSession::Unknown => None,
+    }
+}
+
+fn session_to_subscribe_to(requested_session_name: Option<String>) -> String {
+    match get_active_session() {
         ActiveSession::None => {
             eprintln!("There is no active session!");
             std::process::exit(1);
@@ -631,13 +677,7 @@ pub(crate) fn subscribe_to_session(
                 std::process::exit(1);
             }
         },
-    };
-    let os_input = get_os_input(zellij_client::os_input_output::get_cli_client_os_input);
-    zellij_client::cli_client::start_subscribe_client(
-        Box::new(os_input),
-        &session_name,
-        subscribe_cli,
-    );
+    }
 }
 
 pub(crate) fn prompt_in_session(
@@ -645,7 +685,10 @@ pub(crate) fn prompt_in_session(
     requested_session_name: Option<String>,
     config: Option<Config>,
 ) -> ! {
-    let session_name = match requested_session_name.or_else(|| envs::get_session_name().ok()) {
+    let session_name = match requested_session_name
+        .or_else(|| session_of_this_pane(zellij_utils::prompt::EXIT_ERROR))
+        .or_else(|| envs::get_session_name().ok())
+    {
         Some(session_name) => session_name,
         None => {
             eprintln!("zellij prompt must be run inside a Zellij session");
