@@ -199,4 +199,44 @@ impl RunCommand {
         self.cwd = Some(cwd);
         self
     }
+    /// Human-facing command text: unwraps `nu -e "<cmd>"` (as produced by resurrect_with_shell) to `<cmd>`.
+    pub fn display_command(&self) -> String {
+        let is_nu = self
+            .command
+            .file_name()
+            .and_then(|f| f.to_str())
+            .map_or(false, |name| name == "nu" || name == "nu.exe");
+        if is_nu && self.args.len() == 2 && self.args[0] == "-e" {
+            return self.args[1].clone();
+        }
+        self.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn display(command: &str, args: &[&str]) -> String {
+        let mut run_command = RunCommand::new(PathBuf::from(command));
+        run_command.args = args.iter().map(|a| a.to_string()).collect();
+        run_command.display_command()
+    }
+
+    #[test]
+    fn display_command_unwraps_nu_e() {
+        assert_eq!(
+            display("/Users/idrissa/.cargo/bin/nu", &["-e", "/Users/idrissa/.local/bin/devin"]),
+            "/Users/idrissa/.local/bin/devin"
+        );
+        assert_eq!(
+            display("nu.exe", &["-e", "nvim \"/tmp/my dir/x.rs\""]),
+            "nvim \"/tmp/my dir/x.rs\""
+        );
+        assert_eq!(display("/usr/bin/nu", &["-e"]), "/usr/bin/nu -e");
+        assert_eq!(display("/usr/bin/nu", &["-e", "a", "b"]), "/usr/bin/nu -e a b");
+        assert_eq!(display("/usr/bin/nu", &["-c", "ls"]), "/usr/bin/nu -c ls");
+        assert_eq!(display("cargo", &["run"]), "cargo run");
+        assert_eq!(display("/usr/bin/menu", &["-e", "x"]), "/usr/bin/menu -e x");
+    }
 }

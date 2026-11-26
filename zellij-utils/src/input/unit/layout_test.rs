@@ -2776,7 +2776,7 @@ fn wrap_commands_in_nu_shell() {
     "#;
     let mut layout = Layout::from_kdl(kdl_layout, Some("layout".into()), None, None).unwrap();
     let nu_shell = PathBuf::from("/usr/bin/nu");
-    layout.recursively_wrap_commands_in_shell(Some(&nu_shell));
+    layout.recursively_wrap_commands_in_shell(Some(&nu_shell), None);
 
     let run = layout.tabs[0].1.children[0].run.as_ref().unwrap();
     if let Run::Command(run_command) = run {
@@ -2787,7 +2787,7 @@ fn wrap_commands_in_nu_shell() {
     }
 
     // Should not double wrap
-    layout.recursively_wrap_commands_in_shell(Some(&nu_shell));
+    layout.recursively_wrap_commands_in_shell(Some(&nu_shell), None);
     let run2 = layout.tabs[0].1.children[0].run.as_ref().unwrap();
     if let Run::Command(run_command2) = run2 {
         assert_eq!(run_command2.command, nu_shell);
@@ -2810,7 +2810,7 @@ fn do_not_wrap_commands_in_non_nu_shell() {
     "#;
     let mut layout = Layout::from_kdl(kdl_layout, Some("layout".into()), None, None).unwrap();
     let bash_shell = PathBuf::from("/bin/bash");
-    layout.recursively_wrap_commands_in_shell(Some(&bash_shell));
+    layout.recursively_wrap_commands_in_shell(Some(&bash_shell), None);
 
     let run = layout.tabs[0].1.children[0].run.as_ref().unwrap();
     if let Run::Command(run_command) = run {
@@ -2819,4 +2819,106 @@ fn do_not_wrap_commands_in_non_nu_shell() {
     } else {
         panic!("Expected Run::Command");
     }
+}
+
+fn wrapped_edit_args(
+    shell: &str,
+    path: &str,
+    line_number: Option<usize>,
+    editor: Option<&str>,
+) -> Vec<String> {
+    let mut run = Run::EditFile(PathBuf::from(path), line_number, None);
+    let editor = editor.map(PathBuf::from);
+    run.wrap_in_shell(Some(&PathBuf::from(shell)), editor.as_ref());
+    match run {
+        Run::Command(run_command) => run_command.args,
+        other => panic!("Expected Run::Command, got {:?}", other),
+    }
+}
+
+#[test]
+fn wrap_edit_pane_in_nu_shell_with_line_number() {
+    let kdl_layout = r#"
+        layout {
+            tab {
+                pane edit="/tmp/foo.rs" cwd="/tmp/proj"
+            }
+        }
+    "#;
+    let mut layout = Layout::from_kdl(kdl_layout, Some("layout".into()), None, None).unwrap();
+    let nu_shell = PathBuf::from("/usr/bin/nu");
+    let nvim = PathBuf::from("nvim");
+    let (original_path, original_cwd) = match layout.tabs[0].1.children[0].run.as_mut().unwrap() {
+        Run::EditFile(path, line_number, cwd) => {
+            *line_number = Some(42);
+            (path.clone(), cwd.clone())
+        },
+        other => panic!("Expected Run::EditFile, got {:?}", other),
+    };
+    assert_eq!(original_path, PathBuf::from("/tmp/foo.rs"));
+    layout.recursively_wrap_commands_in_shell(Some(&nu_shell), Some(&nvim));
+
+    let expected_args = vec!["-e".to_string(), "nvim +42 /tmp/foo.rs".to_string()];
+    match layout.tabs[0].1.children[0].run.as_ref().unwrap() {
+        Run::Command(run_command) => {
+            assert_eq!(run_command.command, nu_shell);
+            assert_eq!(run_command.args, expected_args);
+            assert!(run_command.hold_on_close);
+            assert!(!run_command.hold_on_start);
+            assert_eq!(run_command.cwd, original_cwd);
+        },
+        other => panic!("Expected Run::Command, got {:?}", other),
+    }
+
+    layout.recursively_wrap_commands_in_shell(Some(&nu_shell), Some(&nvim));
+    match layout.tabs[0].1.children[0].run.as_ref().unwrap() {
+        Run::Command(run_command) => {
+            assert_eq!(run_command.command, nu_shell);
+            assert_eq!(run_command.args, expected_args);
+            assert_eq!(run_command.cwd, original_cwd);
+        },
+        other => panic!("Expected Run::Command, got {:?}", other),
+    }
+}
+
+#[test]
+fn wrap_edit_pane_in_nu_shell_quotes_path() {
+    assert_eq!(
+        wrapped_edit_args("/usr/bin/nu", "/tmp/my dir/x.rs", None, Some("nvim")),
+        vec!["-e", "nvim \"/tmp/my dir/x.rs\""]
+    );
+}
+
+#[test]
+fn wrap_edit_pane_helix_line_number() {
+    assert_eq!(
+        wrapped_edit_args("/usr/bin/nu", "/tmp/a.rs", Some(12), Some("hx")),
+        vec!["-e", "hx /tmp/a.rs:12"]
+    );
+}
+
+#[test]
+fn wrap_edit_pane_editor_with_args() {
+    assert_eq!(
+        wrapped_edit_args("/usr/bin/nu", "/tmp/a.rs", None, Some("code --wait")),
+        vec!["-e", "code --wait /tmp/a.rs"]
+    );
+}
+
+#[test]
+fn wrap_edit_pane_defaults_to_vi() {
+    assert_eq!(
+        wrapped_edit_args("/usr/bin/nu", "/tmp/a.rs", None, None),
+        vec!["-e", "vi /tmp/a.rs"]
+    );
+}
+
+#[test]
+fn do_not_wrap_edit_pane_in_non_nu_shell() {
+    let mut run = Run::EditFile(PathBuf::from("/tmp/a.rs"), Some(3), None);
+    run.wrap_in_shell(Some(&PathBuf::from("/bin/bash")), Some(&PathBuf::from("nvim")));
+    assert_eq!(
+        run,
+        Run::EditFile(PathBuf::from("/tmp/a.rs"), Some(3), None)
+    );
 }

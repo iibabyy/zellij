@@ -11166,7 +11166,7 @@ pub(crate) fn screen_thread_main(
                     (Some(Run::Command(run_command)), None, PaneId::Terminal(terminal_id))
                         if run_command.hold_on_close || run_command.notify =>
                     {
-                        Some((terminal_id, run_command.to_string(), run_command.notify))
+                        Some((terminal_id, run_command.display_command(), run_command.notify))
                     },
                     _ => None,
                 };

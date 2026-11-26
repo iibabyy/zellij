@@ -1505,7 +1505,7 @@ pub fn render_first_run_banner(
                 )))
                 .bold(Some(AnsiCode::On));
             let waiting_to_run_text = "Waiting to run: ";
-            let command_text = run_command.to_string();
+            let command_text = run_command.display_command();
             let waiting_to_run_text_width =
                 zellij_utils::graphemes::display_width(waiting_to_run_text)
                     + zellij_utils::graphemes::display_width(&command_text);
@@ -1625,3 +1625,18 @@ pub fn render_first_run_banner(
 #[cfg(test)]
 #[path = "./unit/cluster_table_tests.rs"]
 mod cluster_table_tests;
+
+#[cfg(test)]
+mod first_run_banner_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn first_run_banner_shows_inner_command_of_nu_wrapper() {
+        let mut run_command = RunCommand::new(PathBuf::from("/usr/bin/nu"));
+        run_command.args = vec!["-e".to_string(), "/x/devin".to_string()];
+        let banner = render_first_run_banner(80, 24, &Style::default(), Some(&run_command));
+        assert!(banner.contains("/x/devin"));
+        assert!(!banner.contains("nu -e"));
+    }
+}

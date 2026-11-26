@@ -691,7 +691,7 @@ impl<'a> LayoutApplier<'a> {
         let next_terminal_position =
             get_next_terminal_position(&self.tiled_panes, &self.floating_panes);
         let initial_title = match &floating_pane_layout.run {
-            Some(Run::Command(run_command)) => Some(run_command.to_string()),
+            Some(Run::Command(run_command)) => Some(run_command.display_command()),
             _ => None,
         };
         let mut new_pane = TerminalPane::new(
@@ -767,7 +767,7 @@ impl<'a> LayoutApplier<'a> {
         let next_terminal_position =
             get_next_terminal_position(&self.tiled_panes, &self.floating_panes);
         let initial_title = match &layout.run {
-            Some(Run::Command(run_command)) => Some(run_command.to_string()),
+            Some(Run::Command(run_command)) => Some(run_command.display_command()),
             _ => None,
         };
 

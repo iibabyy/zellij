@@ -369,7 +369,21 @@ impl Run {
             }
         }
     }
-    pub fn wrap_in_shell(&mut self, default_shell: Option<&PathBuf>) {
+    pub fn wrap_in_shell(
+        &mut self,
+        default_shell: Option<&PathBuf>,
+        default_editor: Option<&PathBuf>,
+    ) {
+        fn nu_quote(s: &str, quote_on_quotes: bool) -> String {
+            let needs_quotes = s.contains(' ')
+                || s.contains('\t')
+                || (quote_on_quotes && (s.contains('"') || s.contains('\'')));
+            if needs_quotes {
+                format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+            } else {
+                s.to_string()
+            }
+        }
         let is_nu = default_shell.map_or(false, |s| {
             s.file_name()
                 .and_then(|f| f.to_str())
@@ -382,6 +396,45 @@ impl Run {
             Some(s) => s.clone(),
             None => return,
         };
+        if let Run::EditFile(path, line_number, cwd) = self {
+            let editor = default_editor
+                .map(|e| e.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "vi".to_string());
+            let mut editor_parts = editor.split_whitespace().map(|s| s.to_string());
+            let editor_binary = editor_parts.next().unwrap_or_else(|| "vi".to_string());
+            let editor_binary_path = PathBuf::from(&editor_binary);
+            let mut cmd_parts = vec![nu_quote(&editor_binary, false)];
+            cmd_parts.extend(editor_parts.map(|p| nu_quote(&p, true)));
+            let file = path.to_string_lossy().into_owned();
+            match line_number {
+                Some(line_number)
+                    if editor_binary_path.ends_with("vim")
+                        || editor_binary_path.ends_with("nvim")
+                        || editor_binary_path.ends_with("emacs")
+                        || editor_binary_path.ends_with("nano")
+                        || editor_binary_path.ends_with("kak") =>
+                {
+                    cmd_parts.push(format!("+{}", line_number));
+                    cmd_parts.push(nu_quote(&file, true));
+                },
+                Some(line_number)
+                    if editor_binary_path.ends_with("hx")
+                        || editor_binary_path.ends_with("helix") =>
+                {
+                    cmd_parts.push(nu_quote(&format!("{}:{}", file, line_number), true));
+                },
+                _ => cmd_parts.push(nu_quote(&file, true)),
+            }
+            *self = Run::Command(RunCommand {
+                command: shell,
+                args: vec!["-e".to_string(), cmd_parts.join(" ")],
+                cwd: cwd.take(),
+                hold_on_close: true,
+                hold_on_start: false,
+                ..Default::default()
+            });
+            return;
+        }
         if let Run::Command(run_command) = self {
             let is_already_nu = run_command
                 .command
@@ -392,19 +445,9 @@ impl Run {
             if is_already_nu {
                 return;
             }
-            let command_str = run_command.command.display().to_string();
-            let command_str = if command_str.contains(' ') || command_str.contains('\t') {
-                format!("\"{}\"", command_str.replace('\\', "\\\\").replace('"', "\\\""))
-            } else {
-                command_str
-            };
-            let mut cmd_parts = vec![command_str];
+            let mut cmd_parts = vec![nu_quote(&run_command.command.display().to_string(), false)];
             for arg in &run_command.args {
-                if arg.contains(' ') || arg.contains('\t') || arg.contains('"') || arg.contains('\'') {
-                    cmd_parts.push(format!("\"{}\"", arg.replace('\\', "\\\\").replace('"', "\\\"")));
-                } else {
-                    cmd_parts.push(arg.clone());
-                }
+                cmd_parts.push(nu_quote(arg, true));
             }
             let full_command = cmd_parts.join(" ");
             run_command.command = shell;
@@ -944,9 +987,13 @@ impl FloatingPaneLayout {
             run.add_start_suspended(start_suspended);
         }
     }
-    pub fn wrap_in_shell(&mut self, default_shell: Option<&PathBuf>) {
+    pub fn wrap_in_shell(
+        &mut self,
+        default_shell: Option<&PathBuf>,
+        default_editor: Option<&PathBuf>,
+    ) {
         if let Some(run) = self.run.as_mut() {
-            run.wrap_in_shell(default_shell);
+            run.wrap_in_shell(default_shell, default_editor);
         }
     }
 }
@@ -1327,12 +1374,16 @@ impl TiledPaneLayout {
             child.recursively_add_start_suspended(start_suspended);
         }
     }
-    pub fn recursively_wrap_commands_in_shell(&mut self, default_shell: Option<&PathBuf>) {
+    pub fn recursively_wrap_commands_in_shell(
+        &mut self,
+        default_shell: Option<&PathBuf>,
+        default_editor: Option<&PathBuf>,
+    ) {
         if let Some(run) = self.run.as_mut() {
-            run.wrap_in_shell(default_shell);
+            run.wrap_in_shell(default_shell, default_editor);
         }
         for child in self.children.iter_mut() {
-            child.recursively_wrap_commands_in_shell(default_shell);
+            child.recursively_wrap_commands_in_shell(default_shell, default_editor);
         }
     }
 }
@@ -1874,17 +1925,21 @@ impl Layout {
             }
         }
     }
-    pub fn recursively_wrap_commands_in_shell(&mut self, default_shell: Option<&PathBuf>) {
+    pub fn recursively_wrap_commands_in_shell(
+        &mut self,
+        default_shell: Option<&PathBuf>,
+        default_editor: Option<&PathBuf>,
+    ) {
         if let Some((tiled_panes_template, floating_panes_template)) = self.template.as_mut() {
-            tiled_panes_template.recursively_wrap_commands_in_shell(default_shell);
+            tiled_panes_template.recursively_wrap_commands_in_shell(default_shell, default_editor);
             for floating_pane in floating_panes_template.iter_mut() {
-                floating_pane.wrap_in_shell(default_shell);
+                floating_pane.wrap_in_shell(default_shell, default_editor);
             }
         }
         for (_tab_name, tiled_panes, floating_panes) in self.tabs.iter_mut() {
-            tiled_panes.recursively_wrap_commands_in_shell(default_shell);
+            tiled_panes.recursively_wrap_commands_in_shell(default_shell, default_editor);
             for floating_pane in floating_panes.iter_mut() {
-                floating_pane.wrap_in_shell(default_shell);
+                floating_pane.wrap_in_shell(default_shell, default_editor);
             }
         }
     }

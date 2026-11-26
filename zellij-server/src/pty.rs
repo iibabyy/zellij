@@ -293,7 +293,7 @@ pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>, session_id: Str
                             } else if run_command.use_terminal_title {
                                 None
                             } else {
-                                Some(run_command.to_string())
+                                Some(run_command.display_command())
                             },
                             None,
                         ),
@@ -432,7 +432,7 @@ pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>, session_id: Str
                         if run_command.use_terminal_title {
                             None
                         } else {
-                            Some(name.unwrap_or_else(|| run_command.to_string()))
+                            Some(name.unwrap_or_else(|| run_command.display_command()))
                         },
                     ),
                     _ => (false, None, name),
@@ -2269,10 +2269,10 @@ impl Pty {
         session_layout_metadata.update_terminal_commands(terminal_ids_to_commands);
         session_layout_metadata.update_terminal_cwds(terminal_ids_to_cwds);
         session_layout_metadata.update_default_editor(&self.default_editor);
-        session_layout_metadata.detect_editor_panes();
         if self.resurrect_with_shell {
             session_layout_metadata.wrap_commands_in_shell();
         }
+        session_layout_metadata.detect_editor_panes();
     }
     pub fn fill_plugin_cwd(
         &self,

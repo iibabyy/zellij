@@ -162,7 +162,16 @@ impl CliAssets {
                 .default_shell
                 .clone()
                 .or_else(|| std::env::var("SHELL").ok().map(PathBuf::from));
-            layout.recursively_wrap_commands_in_shell(default_shell.as_ref());
+            let default_editor = config_with_merged_layout_opts
+                .options
+                .scrollback_editor
+                .clone()
+                .or_else(|| std::env::var("EDITOR").ok().map(PathBuf::from))
+                .or_else(|| std::env::var("VISUAL").ok().map(PathBuf::from));
+            layout.recursively_wrap_commands_in_shell(
+                default_shell.as_ref(),
+                default_editor.as_ref(),
+            );
         }
 
         config_with_merged_layout_opts.themes = config_with_merged_layout_opts
