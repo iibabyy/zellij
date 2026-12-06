@@ -1030,6 +1030,13 @@ fn describe_entry(key: SettingKey) -> SettingInfo {
             "false",
             Everyone,
         ),
+        SettingKey::ResurrectWithShell => info(
+            "Resurrect commands in shell",
+            "Wrap resurrected pane commands in an interactive default shell",
+            Toggle,
+            "false",
+            Everyone,
+        ),
         SettingKey::ScrollbackLinesToSerialize => info(
             "Saved scrollback lines",
             "Scrollback lines saved with pane contents (0 = all)",
@@ -1986,6 +1993,7 @@ pub fn placement(key: SettingKey) -> (Category, &'static str) {
         SessionName | AttachToSession => (C::Sessions, "Session name"),
         SessionSerialization
         | SerializePaneViewport
+        | ResurrectWithShell
         | ScrollbackLinesToSerialize
         | SerializationInterval
         | PostCommandDiscoveryHook => (C::Sessions, "Resurrection"),
