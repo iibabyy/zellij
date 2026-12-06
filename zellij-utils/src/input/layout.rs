@@ -374,14 +374,16 @@ impl Run {
         default_shell: Option<&PathBuf>,
         default_editor: Option<&PathBuf>,
     ) {
-        fn nu_quote(s: &str, quote_on_quotes: bool) -> String {
-            let needs_quotes = s.contains(' ')
-                || s.contains('\t')
-                || (quote_on_quotes && (s.contains('"') || s.contains('\'')));
-            if needs_quotes {
-                format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
-            } else {
+        fn nu_quote(s: &str) -> String {
+            let is_bare = !s.is_empty()
+                && s.chars().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(c, '_' | '-' | '.' | '/' | '=' | ':' | '+' | '@' | '%' | ',')
+                });
+            if is_bare {
                 s.to_string()
+            } else {
+                format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
             }
         }
         let is_nu = default_shell.map_or(false, |s| {
@@ -403,8 +405,8 @@ impl Run {
             let mut editor_parts = editor.split_whitespace().map(|s| s.to_string());
             let editor_binary = editor_parts.next().unwrap_or_else(|| "vi".to_string());
             let editor_binary_path = PathBuf::from(&editor_binary);
-            let mut cmd_parts = vec![nu_quote(&editor_binary, false)];
-            cmd_parts.extend(editor_parts.map(|p| nu_quote(&p, true)));
+            let mut cmd_parts = vec![format!("^{}", nu_quote(&editor_binary))];
+            cmd_parts.extend(editor_parts.map(|p| nu_quote(&p)));
             let file = path.to_string_lossy().into_owned();
             match line_number {
                 Some(line_number)
@@ -415,15 +417,15 @@ impl Run {
                         || editor_binary_path.ends_with("kak") =>
                 {
                     cmd_parts.push(format!("+{}", line_number));
-                    cmd_parts.push(nu_quote(&file, true));
+                    cmd_parts.push(nu_quote(&file));
                 },
                 Some(line_number)
                     if editor_binary_path.ends_with("hx")
                         || editor_binary_path.ends_with("helix") =>
                 {
-                    cmd_parts.push(nu_quote(&format!("{}:{}", file, line_number), true));
+                    cmd_parts.push(nu_quote(&format!("{}:{}", file, line_number)));
                 },
-                _ => cmd_parts.push(nu_quote(&file, true)),
+                _ => cmd_parts.push(nu_quote(&file)),
             }
             *self = Run::Command(RunCommand {
                 command: shell,
@@ -445,9 +447,12 @@ impl Run {
             if is_already_nu {
                 return;
             }
-            let mut cmd_parts = vec![nu_quote(&run_command.command.display().to_string(), false)];
+            let mut cmd_parts = vec![format!(
+                "^{}",
+                nu_quote(&run_command.command.display().to_string())
+            )];
             for arg in &run_command.args {
-                cmd_parts.push(nu_quote(arg, true));
+                cmd_parts.push(nu_quote(arg));
             }
             let full_command = cmd_parts.join(" ");
             run_command.command = shell;

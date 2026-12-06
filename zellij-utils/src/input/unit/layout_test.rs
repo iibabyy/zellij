@@ -2781,7 +2781,10 @@ fn wrap_commands_in_nu_shell() {
     let run = layout.tabs[0].1.children[0].run.as_ref().unwrap();
     if let Run::Command(run_command) = run {
         assert_eq!(run_command.command, nu_shell);
-        assert_eq!(run_command.args, vec!["-e", "cargo run --bin \"app with space\""]);
+        assert_eq!(
+            run_command.args,
+            vec!["-e", "^cargo run --bin \"app with space\""]
+        );
     } else {
         panic!("Expected Run::Command");
     }
@@ -2791,7 +2794,10 @@ fn wrap_commands_in_nu_shell() {
     let run2 = layout.tabs[0].1.children[0].run.as_ref().unwrap();
     if let Run::Command(run_command2) = run2 {
         assert_eq!(run_command2.command, nu_shell);
-        assert_eq!(run_command2.args, vec!["-e", "cargo run --bin \"app with space\""]);
+        assert_eq!(
+            run_command2.args,
+            vec!["-e", "^cargo run --bin \"app with space\""]
+        );
     } else {
         panic!("Expected Run::Command");
     }
@@ -2858,7 +2864,7 @@ fn wrap_edit_pane_in_nu_shell_with_line_number() {
     assert_eq!(original_path, PathBuf::from("/tmp/foo.rs"));
     layout.recursively_wrap_commands_in_shell(Some(&nu_shell), Some(&nvim));
 
-    let expected_args = vec!["-e".to_string(), "nvim +42 /tmp/foo.rs".to_string()];
+    let expected_args = vec!["-e".to_string(), "^nvim +42 /tmp/foo.rs".to_string()];
     match layout.tabs[0].1.children[0].run.as_ref().unwrap() {
         Run::Command(run_command) => {
             assert_eq!(run_command.command, nu_shell);
@@ -2885,7 +2891,7 @@ fn wrap_edit_pane_in_nu_shell_with_line_number() {
 fn wrap_edit_pane_in_nu_shell_quotes_path() {
     assert_eq!(
         wrapped_edit_args("/usr/bin/nu", "/tmp/my dir/x.rs", None, Some("nvim")),
-        vec!["-e", "nvim \"/tmp/my dir/x.rs\""]
+        vec!["-e", "^nvim \"/tmp/my dir/x.rs\""]
     );
 }
 
@@ -2893,7 +2899,7 @@ fn wrap_edit_pane_in_nu_shell_quotes_path() {
 fn wrap_edit_pane_helix_line_number() {
     assert_eq!(
         wrapped_edit_args("/usr/bin/nu", "/tmp/a.rs", Some(12), Some("hx")),
-        vec!["-e", "hx /tmp/a.rs:12"]
+        vec!["-e", "^hx /tmp/a.rs:12"]
     );
 }
 
@@ -2901,7 +2907,7 @@ fn wrap_edit_pane_helix_line_number() {
 fn wrap_edit_pane_editor_with_args() {
     assert_eq!(
         wrapped_edit_args("/usr/bin/nu", "/tmp/a.rs", None, Some("code --wait")),
-        vec!["-e", "code --wait /tmp/a.rs"]
+        vec!["-e", "^code --wait /tmp/a.rs"]
     );
 }
 
@@ -2909,16 +2915,91 @@ fn wrap_edit_pane_editor_with_args() {
 fn wrap_edit_pane_defaults_to_vi() {
     assert_eq!(
         wrapped_edit_args("/usr/bin/nu", "/tmp/a.rs", None, None),
-        vec!["-e", "vi /tmp/a.rs"]
+        vec!["-e", "^vi /tmp/a.rs"]
     );
 }
 
 #[test]
 fn do_not_wrap_edit_pane_in_non_nu_shell() {
     let mut run = Run::EditFile(PathBuf::from("/tmp/a.rs"), Some(3), None);
-    run.wrap_in_shell(Some(&PathBuf::from("/bin/bash")), Some(&PathBuf::from("nvim")));
+    run.wrap_in_shell(
+        Some(&PathBuf::from("/bin/bash")),
+        Some(&PathBuf::from("nvim")),
+    );
     assert_eq!(
         run,
         Run::EditFile(PathBuf::from("/tmp/a.rs"), Some(3), None)
+    );
+}
+
+fn wrapped_command_inner(command: &str, args: &[&str]) -> String {
+    let mut run = Run::Command(RunCommand {
+        command: PathBuf::from(command),
+        args: args.iter().map(|a| a.to_string()).collect(),
+        ..Default::default()
+    });
+    run.wrap_in_shell(Some(&PathBuf::from("/usr/bin/nu")), None);
+    match run {
+        Run::Command(run_command) => {
+            assert_eq!(run_command.command, PathBuf::from("/usr/bin/nu"));
+            assert_eq!(run_command.args.len(), 2);
+            assert_eq!(run_command.args[0], "-e");
+            run_command.args[1].clone()
+        },
+        other => panic!("Expected Run::Command, got {:?}", other),
+    }
+}
+
+#[test]
+fn wrap_in_nu_shell_quotes_args_nu_would_reinterpret() {
+    let cases: &[(&str, &str)] = &[
+        ("--bin", "--bin"),
+        ("1..3", "1..3"),
+        ("+3", "+3"),
+        ("a=b", "a=b"),
+        ("*.rs", "\"*.rs\""),
+        ("(pwd)", "\"(pwd)\""),
+        ("$HOME", "\"$HOME\""),
+        ("a;b", "\"a;b\""),
+        ("a|b", "\"a|b\""),
+        ("#x", "\"#x\""),
+        ("~/x", "\"~/x\""),
+        ("", "\"\""),
+        ("a\nb", "\"a\nb\""),
+        ("{a}", "\"{a}\""),
+        ("[1,2]", "\"[1,2]\""),
+        ("`bt`", "\"`bt`\""),
+        ("a b", "\"a b\""),
+        ("a\\b", "\"a\\\\b\""),
+        ("q\"x", "\"q\\\"x\""),
+        ("it's", "\"it's\""),
+    ];
+    for (arg, expected) in cases {
+        assert_eq!(
+            wrapped_command_inner("tool", &[arg]),
+            format!("^tool {}", expected),
+            "arg {:?}",
+            arg
+        );
+    }
+}
+
+#[test]
+fn wrap_in_nu_shell_forces_external_command() {
+    assert_eq!(
+        wrapped_command_inner("watch", &["-n1", "date"]),
+        "^watch -n1 date"
+    );
+    assert_eq!(
+        wrapped_command_inner("/opt/my tools/x", &["a"]),
+        "^\"/opt/my tools/x\" a"
+    );
+}
+
+#[test]
+fn wrap_edit_pane_in_nu_shell_forces_external_editor() {
+    assert_eq!(
+        wrapped_edit_args("/usr/bin/nu", "/tmp/x.rs", Some(3), Some("nvim")),
+        vec!["-e", "^nvim +3 /tmp/x.rs"]
     );
 }

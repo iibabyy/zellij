@@ -207,7 +207,8 @@ impl RunCommand {
             .and_then(|f| f.to_str())
             .map_or(false, |name| name == "nu" || name == "nu.exe");
         if is_nu && self.args.len() == 2 && self.args[0] == "-e" {
-            return self.args[1].clone();
+            let inner = &self.args[1];
+            return inner.strip_prefix('^').unwrap_or(inner).to_string();
         }
         self.to_string()
     }
@@ -226,7 +227,10 @@ mod tests {
     #[test]
     fn display_command_unwraps_nu_e() {
         assert_eq!(
-            display("/Users/idrissa/.cargo/bin/nu", &["-e", "/Users/idrissa/.local/bin/devin"]),
+            display(
+                "/Users/idrissa/.cargo/bin/nu",
+                &["-e", "/Users/idrissa/.local/bin/devin"]
+            ),
             "/Users/idrissa/.local/bin/devin"
         );
         assert_eq!(
@@ -234,8 +238,12 @@ mod tests {
             "nvim \"/tmp/my dir/x.rs\""
         );
         assert_eq!(display("/usr/bin/nu", &["-e"]), "/usr/bin/nu -e");
-        assert_eq!(display("/usr/bin/nu", &["-e", "a", "b"]), "/usr/bin/nu -e a b");
+        assert_eq!(
+            display("/usr/bin/nu", &["-e", "a", "b"]),
+            "/usr/bin/nu -e a b"
+        );
         assert_eq!(display("/usr/bin/nu", &["-c", "ls"]), "/usr/bin/nu -c ls");
+        assert_eq!(display("/usr/bin/nu", &["-e", "^cargo run"]), "cargo run");
         assert_eq!(display("cargo", &["run"]), "cargo run");
         assert_eq!(display("/usr/bin/menu", &["-e", "x"]), "/usr/bin/menu -e x");
     }
