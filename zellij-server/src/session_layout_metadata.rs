@@ -471,24 +471,6 @@ impl SessionLayoutMetadata {
             }
         }
     }
-    pub fn wrap_commands_in_shell(&mut self) {
-        let shell = match &self.default_shell {
-            Some(s) => s,
-            None => return,
-        };
-        for tab in self.tabs.iter_mut() {
-            for pane in tab.tiled_panes.iter_mut() {
-                if let Some(run) = &mut pane.run {
-                    run.wrap_in_shell(Some(shell), self.default_editor.as_ref());
-                }
-            }
-            for pane in tab.floating_panes.iter_mut() {
-                if let Some(run) = &mut pane.run {
-                    run.wrap_in_shell(Some(shell), self.default_editor.as_ref());
-                }
-            }
-        }
-    }
     pub fn update_plugin_aliases_in_default_layout(&mut self, plugin_aliases: &PluginAliases) {
         self.default_layout
             .populate_plugin_aliases_in_layout(&plugin_aliases);
@@ -1066,66 +1048,5 @@ mod tests {
                 None
             ))
         );
-    }
-
-    #[test]
-    fn wraps_commands_in_nu_shell() {
-        let pane = make_command_pane(1, "cargo", vec!["run", "--bin", "app with space"]);
-        let mut meta = session_with_editor("vim", vec![pane]);
-        meta.update_default_shell(PathBuf::from("/usr/bin/nu"));
-        meta.wrap_commands_in_shell();
-        match get_first_tiled_run(&meta) {
-            Some(Run::Command(rc)) => {
-                assert_eq!(rc.command, PathBuf::from("/usr/bin/nu"));
-                assert_eq!(rc.args, vec!["-e", "cargo run --bin \"app with space\""]);
-            },
-            other => panic!("expected Command, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn does_not_wrap_commands_in_bash() {
-        let pane = make_command_pane(1, "cargo", vec!["run"]);
-        let mut meta = session_with_editor("vim", vec![pane]);
-        meta.update_default_shell(PathBuf::from("/bin/bash"));
-        meta.wrap_commands_in_shell();
-        match get_first_tiled_run(&meta) {
-            Some(Run::Command(rc)) => {
-                assert_eq!(rc.command, PathBuf::from("cargo"));
-                assert_eq!(rc.args, vec!["run"]);
-            },
-            other => panic!("expected Command, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn wrap_before_detect_keeps_editor_wrapped() {
-        let pane = make_command_pane(1, "nvim", vec!["."]);
-        let mut meta = session_with_editor("nvim", vec![pane]);
-        meta.update_default_shell(PathBuf::from("/usr/bin/nu"));
-        meta.wrap_commands_in_shell();
-        meta.detect_editor_panes();
-        match get_first_tiled_run(&meta) {
-            Some(Run::Command(rc)) => {
-                assert_eq!(rc.command, PathBuf::from("/usr/bin/nu"));
-                assert_eq!(rc.args, vec!["-e", "nvim ."]);
-            },
-            other => panic!("expected Command, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn wraps_edit_file_pane_in_nu_shell() {
-        let pane = make_edit_file_pane(1, "/tmp/x.rs", Some(3));
-        let mut meta = session_with_editor("nvim", vec![pane]);
-        meta.update_default_shell(PathBuf::from("/usr/bin/nu"));
-        meta.wrap_commands_in_shell();
-        match get_first_tiled_run(&meta) {
-            Some(Run::Command(rc)) => {
-                assert_eq!(rc.command, PathBuf::from("/usr/bin/nu"));
-                assert_eq!(rc.args, vec!["-e", "nvim +3 /tmp/x.rs"]);
-            },
-            other => panic!("expected Command, got {:?}", other),
-        }
     }
 }

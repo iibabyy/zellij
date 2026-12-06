@@ -1515,7 +1515,6 @@ impl SessionMetaData {
                     client_id,
                     default_editor: new_config.options.scrollback_editor,
                     post_command_discovery_hook: new_config.options.post_command_discovery_hook,
-                    resurrect_with_shell: new_config.options.resurrect_with_shell,
                     pane_env: pane_env.clone(),
                 })
                 .unwrap();
@@ -4115,11 +4114,7 @@ pub fn start_server_impl(
         err_ctx.add_call(ContextType::IPCServer((&instruction).into()));
         match instruction {
             ServerInstruction::FirstClientConnected(cli_assets, is_web_client, client_id) => {
-                let is_resumed_session = match &cli_assets.layout {
-                    Some(LayoutInfo::File(path, _)) => Path::new(path)
-                        .starts_with(&*zellij_utils::consts::ZELLIJ_SESSION_INFO_CACHE_DIR),
-                    _ => false,
-                };
+                let is_resumed_session = cli_assets.is_session_resurrection();
                 let host_terminal_env = cli_assets.host_terminal_env.clone();
                 adopt_desktop_display_env(&host_terminal_env);
                 let in_desktop_terminal = host_terminal_env
@@ -5803,7 +5798,6 @@ fn init_session(
                 cli_assets.is_debug,
                 config_options.scrollback_editor.clone(),
                 config_options.post_command_discovery_hook.clone(),
-                config_options.resurrect_with_shell.unwrap_or(false),
                 applied_env.pane_env(),
             );
 

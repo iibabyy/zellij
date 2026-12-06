@@ -161,7 +161,6 @@ pub enum PtyInstruction {
         client_id: ClientId,
         default_editor: Option<PathBuf>,
         post_command_discovery_hook: Option<String>,
-        resurrect_with_shell: Option<bool>,
         pane_env: PaneEnv,
     },
     ListClientsToPlugin(SessionLayoutMetadata, PluginId, ClientId),
@@ -247,7 +246,6 @@ pub(crate) struct Pty {
     task_handles: HashMap<u32, JoinHandle<()>>, // terminal_id to join-handle
     default_editor: Option<PathBuf>,
     post_command_discovery_hook: Option<String>,
-    resurrect_with_shell: bool,
     pane_env: PaneEnv,
     plugin_cwds: HashMap<u32, PathBuf>,   // plugin_id -> cwd
     terminal_cwds: HashMap<u32, PathBuf>, // terminal_id -> cwd
@@ -942,11 +940,10 @@ pub(crate) fn pty_thread_main(mut pty: Pty, layout: Box<Layout>, session_id: Str
             PtyInstruction::Reconfigure {
                 default_editor,
                 post_command_discovery_hook,
-                resurrect_with_shell,
                 pane_env,
                 client_id: _,
             } => {
-                pty.reconfigure(default_editor, post_command_discovery_hook, resurrect_with_shell, pane_env);
+                pty.reconfigure(default_editor, post_command_discovery_hook, pane_env);
             },
             PtyInstruction::SendSigintToPaneId(pane_id) => {
                 pty.send_sigint_to_pane(pane_id);
@@ -1020,7 +1017,6 @@ impl Pty {
         debug_to_file: bool,
         default_editor: Option<PathBuf>,
         post_command_discovery_hook: Option<String>,
-        resurrect_with_shell: bool,
         pane_env: PaneEnv,
     ) -> Self {
         Pty {
@@ -1033,7 +1029,6 @@ impl Pty {
             originating_plugins: HashMap::new(),
             origin_pane_ids: HashMap::new(),
             post_command_discovery_hook,
-            resurrect_with_shell,
             pane_env,
             plugin_cwds: HashMap::new(),
             terminal_cwds: HashMap::new(),
@@ -2269,9 +2264,6 @@ impl Pty {
         session_layout_metadata.update_terminal_commands(terminal_ids_to_commands);
         session_layout_metadata.update_terminal_cwds(terminal_ids_to_cwds);
         session_layout_metadata.update_default_editor(&self.default_editor);
-        if self.resurrect_with_shell {
-            session_layout_metadata.wrap_commands_in_shell();
-        }
         session_layout_metadata.detect_editor_panes();
     }
     pub fn fill_plugin_cwd(
@@ -2506,14 +2498,10 @@ impl Pty {
         &mut self,
         default_editor: Option<PathBuf>,
         post_command_discovery_hook: Option<String>,
-        resurrect_with_shell: Option<bool>,
         pane_env: PaneEnv,
     ) {
         self.default_editor = default_editor;
         self.post_command_discovery_hook = post_command_discovery_hook;
-        if let Some(resurrect_with_shell) = resurrect_with_shell {
-            self.resurrect_with_shell = resurrect_with_shell;
-        }
         self.pane_env = pane_env;
         self.add_session_id_to_pane_env();
     }

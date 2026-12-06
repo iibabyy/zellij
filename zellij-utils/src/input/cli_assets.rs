@@ -8,7 +8,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const HOST_TERMINAL_ENV_VARS: [&str; 9] = [
     "SSH_CONNECTION",
@@ -104,6 +104,15 @@ pub struct CliAssets {
 }
 
 impl CliAssets {
+    pub fn is_session_resurrection(&self) -> bool {
+        match &self.layout {
+            Some(LayoutInfo::File(path, _)) => {
+                Path::new(path).starts_with(&*crate::consts::ZELLIJ_SESSION_INFO_CACHE_DIR)
+            },
+            _ => false,
+        }
+    }
+
     pub fn load_config_and_layout(&self) -> (Config, Layout) {
         let mut config = {
             if self.should_ignore_config {
@@ -152,10 +161,11 @@ impl CliAssets {
             layout.recursively_add_start_suspended(Some(false));
         }
 
-        if config_with_merged_layout_opts
-            .options
-            .resurrect_with_shell
-            .unwrap_or(false)
+        if self.is_session_resurrection()
+            && config_with_merged_layout_opts
+                .options
+                .resurrect_with_shell
+                .unwrap_or(false)
         {
             let default_shell = config_with_merged_layout_opts
                 .options
@@ -298,6 +308,86 @@ mod tests {
             _ => None,
         });
         assert_eq!(desktop_display_env(&from_a_terminal), None);
+    }
+
+    fn temp_dir_for(test_name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "zellij-cli-assets-{}-{}",
+            test_name,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn pane_runs(layout: &Layout) -> Vec<Option<crate::input::layout::Run>> {
+        layout
+            .template
+            .as_ref()
+            .map(|(tiled, _floating)| tiled.extract_run_instructions())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn user_layouts_are_not_wrapped_in_the_shell() {
+        let dir = temp_dir_for("user-layout");
+        let config_path = dir.join("config.kdl");
+        std::fs::write(
+            &config_path,
+            "default_shell \"/usr/bin/nu\"\nresurrect_with_shell true\n",
+        )
+        .unwrap();
+        let layout_path = dir.join("user-layout.kdl");
+        std::fs::write(
+            &layout_path,
+            "layout {\n    pane command=\"cargo\" {\n        args \"run\"\n    }\n}\n",
+        )
+        .unwrap();
+        let assets = CliAssets {
+            config_file_path: Some(config_path),
+            config_dir: Some(dir.clone()),
+            layout: Some(LayoutInfo::File(
+                layout_path.to_string_lossy().into_owned(),
+                Default::default(),
+            )),
+            ..Default::default()
+        };
+        let (_config, layout) = assets.load_config_and_layout();
+        let _ = std::fs::remove_dir_all(&dir);
+        let runs = pane_runs(&layout);
+        match runs.as_slice() {
+            [Some(crate::input::layout::Run::Command(cmd))] => {
+                assert_eq!(cmd.command, PathBuf::from("cargo"));
+                assert_eq!(cmd.args, vec!["run".to_owned()]);
+            },
+            other => panic!("unexpected pane runs: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn only_layouts_from_the_session_cache_are_session_resurrections() {
+        let assets_with = |layout: Option<LayoutInfo>| CliAssets {
+            layout,
+            ..Default::default()
+        };
+        let cached = crate::consts::ZELLIJ_SESSION_INFO_CACHE_DIR
+            .join("some-id/session-layout.kdl")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            assets_with(Some(LayoutInfo::File(cached, Default::default())))
+                .is_session_resurrection()
+        );
+        assert!(!assets_with(Some(LayoutInfo::File(
+            "/tmp/layout.kdl".to_owned(),
+            Default::default()
+        )))
+        .is_session_resurrection());
+        assert!(
+            !assets_with(Some(LayoutInfo::BuiltIn("default".to_owned()))).is_session_resurrection()
+        );
+        assert!(!assets_with(None).is_session_resurrection());
     }
 
     #[test]
