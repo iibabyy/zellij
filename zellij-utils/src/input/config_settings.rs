@@ -157,6 +157,7 @@ fn option_values(options: &Options, values: &mut BTreeMap<SettingKey, Option<Str
         advanced_mouse_actions,
         mouse_scroll_resize,
         scroll_mode_sync,
+        scroll_mode_exit_on_overscroll,
         mouse_hover_effects,
         mouse_hover_tips,
         visual_bell,
@@ -306,6 +307,10 @@ fn option_values(options: &Options, values: &mut BTreeMap<SettingKey, Option<Str
             display_text(mouse_scroll_resize),
         ),
         (SettingKey::ScrollModeSync, display_text(scroll_mode_sync)),
+        (
+            SettingKey::ScrollModeExitOnOverscroll,
+            display_text(scroll_mode_exit_on_overscroll),
+        ),
         (
             SettingKey::MouseHoverEffects,
             display_text(mouse_hover_effects),
@@ -1004,6 +1009,9 @@ pub fn copy_setting(target: &mut Config, source: &Config, key: SettingKey) {
         },
         SettingKey::MouseScrollResize => options.mouse_scroll_resize = from.mouse_scroll_resize,
         SettingKey::ScrollModeSync => options.scroll_mode_sync = from.scroll_mode_sync,
+        SettingKey::ScrollModeExitOnOverscroll => {
+            options.scroll_mode_exit_on_overscroll = from.scroll_mode_exit_on_overscroll
+        },
         SettingKey::MouseHoverEffects => options.mouse_hover_effects = from.mouse_hover_effects,
         SettingKey::MouseHoverTips => options.mouse_hover_tips = from.mouse_hover_tips,
         SettingKey::VisualBell => options.visual_bell = from.visual_bell,

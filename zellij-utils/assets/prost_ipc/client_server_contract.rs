@@ -2366,6 +2366,8 @@ pub struct Options {
     pub redact_diagnostics: ::core::option::Option<bool>,
     #[prost(bool, optional, tag="91")]
     pub resurrect_with_shell: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag="92")]
+    pub scroll_mode_exit_on_overscroll: ::core::option::Option<bool>,
 }
 /// Pane-targeting action messages
 #[allow(clippy::derive_partial_eq_without_eq)]

@@ -892,6 +892,7 @@ pub enum ScreenInstruction {
         advanced_mouse_actions: bool,
         mouse_scroll_resize: bool,
         scroll_mode_sync: bool,
+        scroll_mode_exit_on_overscroll: bool,
         mouse_hover_effects: bool,
         mouse_hover_tips: bool,
         visual_bell: bool,
@@ -2053,6 +2054,13 @@ fn format_guest_modal_shortcut(keys: &[KeyWithModifier]) -> Vec<String> {
     keys.iter().map(|key| key.to_string()).collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScrollDownSource {
+    Action,
+    Wheel,
+    Plugin,
+}
+
 /// A [`Screen`] holds multiple [`Tab`]s, each one holding multiple [`panes`](crate::client::panes).
 /// It only directly controls which tab is active, delegating the rest to the individual `Tab`.
 struct RowShiftsWhileRendering;
@@ -2155,6 +2163,9 @@ pub(crate) struct Screen {
     word_separators: String,
     mouse_scroll_resize: bool,
     scroll_mode_sync: bool,
+    scroll_mode_exit_on_overscroll: bool,
+    wheel_bottom_scroll_at: HashMap<ClientId, Instant>,
+    plugin_bottom_scroll_at: HashMap<ClientId, Instant>,
     mouse_hover_effects: bool,
     mouse_hover_tips: bool,
     visual_bell: bool,
@@ -2538,6 +2549,9 @@ impl Screen {
             word_separators,
             mouse_scroll_resize,
             scroll_mode_sync,
+            scroll_mode_exit_on_overscroll: false,
+            wheel_bottom_scroll_at: HashMap::new(),
+            plugin_bottom_scroll_at: HashMap::new(),
             mouse_hover_effects,
             mouse_hover_tips,
             visual_bell,
@@ -7021,6 +7035,7 @@ impl Screen {
         self.client_mousebinds.remove(&client_id);
         self.last_client_input.remove(&client_id);
         self.last_mouse_positions.remove(&client_id);
+        self.clear_scroll_bottom_guards(client_id);
         let passthrough_panes: Vec<PaneId> = self
             .nested_guest_choices
             .iter()
@@ -8240,6 +8255,9 @@ impl Screen {
             .cloned()
             .unwrap_or_else(|| self.default_mode_info.clone());
         let previous_mode = mode_info.mode;
+        if previous_mode != new_mode {
+            self.clear_scroll_bottom_guards(client_id);
+        }
         mode_info.mode = new_mode;
         mode_info.base_mode = base_mode;
         let pending_session_rename = if new_mode == InputMode::RenameSession {
@@ -8501,6 +8519,7 @@ impl Screen {
     // under unlock-first), so a client in another mode (Pane, Tab, Search, ...) is never
     // pulled out of it. See #638.
     fn sync_scroll_mode_on_focus(&mut self, client_id: ClientId) -> Result<()> {
+        self.clear_scroll_bottom_guards(client_id);
         if !self.scroll_mode_sync {
             return Ok(());
         }
@@ -8537,14 +8556,98 @@ impl Screen {
             .map(|tab| tab.active_pane_is_scrolled(client_id))
             .unwrap_or(false)
     }
+    fn pane_is_scrolled(&self, pane_id: PaneId) -> bool {
+        self.tabs
+            .values()
+            .find_map(|tab| tab.get_pane_with_id(pane_id))
+            .map(|pane| pane.is_scrolled())
+            .unwrap_or(false)
+    }
+    fn clear_scroll_bottom_guards(&mut self, client_id: ClientId) {
+        self.wheel_bottom_scroll_at.remove(&client_id);
+        self.plugin_bottom_scroll_at.remove(&client_id);
+    }
     fn sync_scroll_mode_if_scroll_changed(
         &mut self,
         client_id: ClientId,
         was_scrolled: bool,
     ) -> Result<()> {
-        if self.active_pane_is_scrolled(client_id) == was_scrolled {
+        let is_scrolled = self.active_pane_is_scrolled(client_id);
+        if is_scrolled {
+            self.clear_scroll_bottom_guards(client_id);
+        }
+        if is_scrolled == was_scrolled {
             return Ok(());
         }
+        self.sync_scroll_mode_on_focus(client_id)
+    }
+    fn sync_scroll_mode_after_scroll_down(
+        &mut self,
+        client_id: ClientId,
+        was_scrolled: bool,
+        source: ScrollDownSource,
+    ) -> Result<()> {
+        const WHEEL_OVERSCROLL_GESTURE_GAP: Duration = Duration::from_millis(150);
+        const PLUGIN_OVERSCROLL_GESTURE_GAP: Duration = Duration::from_millis(80);
+
+        if !self.scroll_mode_exit_on_overscroll {
+            return self.sync_scroll_mode_if_scroll_changed(client_id, was_scrolled);
+        }
+        let is_scrolled = self.active_pane_is_scrolled(client_id);
+        if is_scrolled {
+            self.clear_scroll_bottom_guards(client_id);
+            return Ok(());
+        }
+        if was_scrolled {
+            // Just reached the bottom: stay in Scroll mode. For continuous streams
+            // (trackpad inertia or animated plugin scrolls), record the timestamp so
+            // trailing ticks from the same gesture don't immediately exit Scroll mode.
+            let now = Instant::now();
+            match source {
+                ScrollDownSource::Action => self.clear_scroll_bottom_guards(client_id),
+                ScrollDownSource::Wheel => {
+                    self.plugin_bottom_scroll_at.remove(&client_id);
+                    self.wheel_bottom_scroll_at.insert(client_id, now);
+                },
+                ScrollDownSource::Plugin => {
+                    self.wheel_bottom_scroll_at.remove(&client_id);
+                    self.plugin_bottom_scroll_at.insert(client_id, now);
+                },
+            }
+            return Ok(());
+        }
+        let now = Instant::now();
+        let suppressed = match source {
+            ScrollDownSource::Action => false,
+            ScrollDownSource::Wheel => self
+                .wheel_bottom_scroll_at
+                .get_mut(&client_id)
+                .map(|last| {
+                    if now.duration_since(*last) < WHEEL_OVERSCROLL_GESTURE_GAP {
+                        *last = now;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false),
+            ScrollDownSource::Plugin => self
+                .plugin_bottom_scroll_at
+                .get_mut(&client_id)
+                .map(|last| {
+                    if now.duration_since(*last) < PLUGIN_OVERSCROLL_GESTURE_GAP {
+                        *last = now;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false),
+        };
+        if suppressed {
+            return Ok(());
+        }
+        self.clear_scroll_bottom_guards(client_id);
         self.sync_scroll_mode_on_focus(client_id)
     }
     fn sync_scroll_mode_for_pane_id(&mut self, pane_id: PaneId) -> Result<()> {
@@ -8552,6 +8655,23 @@ impl Screen {
         for client_id in client_ids {
             if self.get_active_pane_id(&client_id) == Some(pane_id) {
                 self.sync_scroll_mode_on_focus(client_id)?;
+            }
+        }
+        Ok(())
+    }
+    fn sync_scroll_mode_for_pane_id_after_scroll_down(
+        &mut self,
+        pane_id: PaneId,
+        was_scrolled: bool,
+        source: ScrollDownSource,
+    ) -> Result<()> {
+        if !self.scroll_mode_exit_on_overscroll {
+            return self.sync_scroll_mode_for_pane_id(pane_id);
+        }
+        let client_ids: Vec<ClientId> = self.active_tab_ids.keys().copied().collect();
+        for client_id in client_ids {
+            if self.get_active_pane_id(&client_id) == Some(pane_id) {
+                self.sync_scroll_mode_after_scroll_down(client_id, was_scrolled, source)?;
             }
         }
         Ok(())
@@ -9613,6 +9733,7 @@ impl Screen {
         advanced_mouse_actions: bool,
         mouse_scroll_resize: bool,
         scroll_mode_sync: bool,
+        scroll_mode_exit_on_overscroll: bool,
         mouse_hover_effects: bool,
         mouse_hover_tips: bool,
         visual_bell: bool,
@@ -9653,6 +9774,7 @@ impl Screen {
         self.advanced_mouse_actions = advanced_mouse_actions;
         self.mouse_scroll_resize = mouse_scroll_resize;
         self.scroll_mode_sync = scroll_mode_sync;
+        self.scroll_mode_exit_on_overscroll = scroll_mode_exit_on_overscroll;
         self.mouse_hover_effects = mouse_hover_effects;
         self.mouse_hover_tips = mouse_hover_tips;
         self.visual_bell = visual_bell;
@@ -10195,8 +10317,19 @@ impl Screen {
                     }
                     should_render = true;
                 }
-                let _ =
-                    self.sync_scroll_mode_if_scroll_changed(client_id, active_pane_was_scrolled);
+                let active_pane_id_after = self.get_active_pane_id(&client_id);
+                if mouse_effect.scrolled_down_pane.is_some()
+                    && mouse_effect.scrolled_down_pane == active_pane_id_after
+                {
+                    let _ = self.sync_scroll_mode_after_scroll_down(
+                        client_id,
+                        active_pane_was_scrolled,
+                        ScrollDownSource::Wheel,
+                    );
+                } else {
+                    let _ = self
+                        .sync_scroll_mode_if_scroll_changed(client_id, active_pane_was_scrolled);
+                }
                 if should_render {
                     self.render(None).non_fatal();
                 }
@@ -11069,6 +11202,9 @@ pub(crate) fn screen_thread_main(
         .unwrap_or_else(|| DEFAULT_WORD_SEPARATORS.to_owned());
     let mouse_scroll_resize = config_options.mouse_scroll_resize.unwrap_or(true);
     let scroll_mode_sync = config_options.scroll_mode_sync.unwrap_or(true);
+    let scroll_mode_exit_on_overscroll = config_options
+        .scroll_mode_exit_on_overscroll
+        .unwrap_or(false);
     let mouse_hover_effects = config_options.mouse_hover_effects.unwrap_or(true);
     let mouse_hover_tips = config_options.mouse_hover_tips.unwrap_or(true);
     let visual_bell = config_options.visual_bell.unwrap_or(true);
@@ -11138,6 +11274,7 @@ pub(crate) fn screen_thread_main(
     screen.default_mousebinds = config.mousebinds.clone();
     screen.configured_default_shell = configured_default_shell;
     screen.update_context_menu_enabled(config_options.context_menu_enabled.unwrap_or(true));
+    screen.scroll_mode_exit_on_overscroll = scroll_mode_exit_on_overscroll;
     screen.host_theme_dark_styling = host_theme_dark_styling;
     screen.host_theme_light_styling = host_theme_light_styling;
     screen.paste_buffer_read_enabled = dangerously_enable_paste_buffer_read;
@@ -12543,7 +12680,11 @@ pub(crate) fn screen_thread_main(
                     client_id,
                     |tab: &mut Tab, client_id: ClientId| tab.scroll_active_terminal_down(client_id), ?
                 );
-                screen.sync_scroll_mode_if_scroll_changed(client_id, was_scrolled)?;
+                screen.sync_scroll_mode_after_scroll_down(
+                    client_id,
+                    was_scrolled,
+                    ScrollDownSource::Action,
+                )?;
                 screen.render(None)?;
             },
             ScreenInstruction::ScrollDownAt(
@@ -12553,13 +12694,27 @@ pub(crate) fn screen_thread_main(
                                 // waiting for it
             ) => {
                 let was_scrolled = screen.active_pane_is_scrolled(client_id);
+                let mut scrolled_down_pane = None;
                 active_tab_and_connected_client_id!(
                     screen,
                     client_id,
-                    |tab: &mut Tab, client_id: ClientId| tab
-                        .handle_scrollwheel_down(&point, 3, client_id), ?
+                    |tab: &mut Tab, client_id: ClientId| {
+                        let effect = tab.handle_scrollwheel_down(&point, 3, client_id)?;
+                        scrolled_down_pane = effect.scrolled_down_pane;
+                        Ok::<(), anyhow::Error>(())
+                    }, ?
                 );
-                screen.sync_scroll_mode_if_scroll_changed(client_id, was_scrolled)?;
+                if scrolled_down_pane.is_some()
+                    && scrolled_down_pane == screen.get_active_pane_id(&client_id)
+                {
+                    screen.sync_scroll_mode_after_scroll_down(
+                        client_id,
+                        was_scrolled,
+                        ScrollDownSource::Wheel,
+                    )?;
+                } else {
+                    screen.sync_scroll_mode_if_scroll_changed(client_id, was_scrolled)?;
+                }
                 screen.render(None)?;
             },
             ScreenInstruction::ScrollToBottom(
@@ -12574,7 +12729,11 @@ pub(crate) fn screen_thread_main(
                     |tab: &mut Tab, client_id: ClientId| tab
                         .scroll_active_terminal_to_bottom(client_id), ?
                 );
-                screen.sync_scroll_mode_if_scroll_changed(client_id, was_scrolled)?;
+                screen.sync_scroll_mode_after_scroll_down(
+                    client_id,
+                    was_scrolled,
+                    ScrollDownSource::Action,
+                )?;
                 screen.render(None)?;
             },
             ScreenInstruction::ScrollToTop(
@@ -12619,7 +12778,11 @@ pub(crate) fn screen_thread_main(
                     |tab: &mut Tab, client_id: ClientId| tab
                         .scroll_active_terminal_down_page(client_id), ?
                 );
-                screen.sync_scroll_mode_if_scroll_changed(client_id, was_scrolled)?;
+                screen.sync_scroll_mode_after_scroll_down(
+                    client_id,
+                    was_scrolled,
+                    ScrollDownSource::Action,
+                )?;
                 screen.render(None)?;
             },
             ScreenInstruction::HalfPageScrollUp(
@@ -12649,7 +12812,11 @@ pub(crate) fn screen_thread_main(
                     |tab: &mut Tab, client_id: ClientId| tab
                         .scroll_active_terminal_down_half_page(client_id), ?
                 );
-                screen.sync_scroll_mode_if_scroll_changed(client_id, was_scrolled)?;
+                screen.sync_scroll_mode_after_scroll_down(
+                    client_id,
+                    was_scrolled,
+                    ScrollDownSource::Action,
+                )?;
                 screen.render(None)?;
             },
             ScreenInstruction::ClearScroll(client_id) => {
@@ -14981,6 +15148,7 @@ pub(crate) fn screen_thread_main(
                 advanced_mouse_actions,
                 mouse_scroll_resize,
                 scroll_mode_sync,
+                scroll_mode_exit_on_overscroll,
                 mouse_hover_effects,
                 mouse_hover_tips,
                 visual_bell,
@@ -15018,6 +15186,7 @@ pub(crate) fn screen_thread_main(
                         advanced_mouse_actions,
                         mouse_scroll_resize,
                         scroll_mode_sync,
+                        scroll_mode_exit_on_overscroll,
                         mouse_hover_effects,
                         mouse_hover_tips,
                         visual_bell,
@@ -15228,6 +15397,7 @@ pub(crate) fn screen_thread_main(
                 screen.render(None)?;
             },
             ScreenInstruction::ScrollDownInPaneId(pane_id) => {
+                let was_scrolled = screen.pane_is_scrolled(pane_id);
                 let all_tabs = screen.get_tabs_mut();
                 for tab in all_tabs.values_mut() {
                     if tab.has_pane_with_pid(&pane_id) {
@@ -15243,7 +15413,11 @@ pub(crate) fn screen_thread_main(
                         break;
                     }
                 }
-                screen.sync_scroll_mode_for_pane_id(pane_id)?;
+                screen.sync_scroll_mode_for_pane_id_after_scroll_down(
+                    pane_id,
+                    was_scrolled,
+                    ScrollDownSource::Plugin,
+                )?;
                 screen.render(None)?;
             },
             ScreenInstruction::ScrollToTopInPaneId(pane_id) => {
@@ -15266,6 +15440,7 @@ pub(crate) fn screen_thread_main(
                 screen.render(None)?;
             },
             ScreenInstruction::ScrollToBottomInPaneId(pane_id) => {
+                let was_scrolled = screen.pane_is_scrolled(pane_id);
                 let all_tabs = screen.get_tabs_mut();
                 for tab in all_tabs.values_mut() {
                     if tab.has_pane_with_pid(&pane_id) {
@@ -15279,7 +15454,11 @@ pub(crate) fn screen_thread_main(
                         break;
                     }
                 }
-                screen.sync_scroll_mode_for_pane_id(pane_id)?;
+                screen.sync_scroll_mode_for_pane_id_after_scroll_down(
+                    pane_id,
+                    was_scrolled,
+                    ScrollDownSource::Action,
+                )?;
                 screen.render(None)?;
             },
             ScreenInstruction::PageScrollUpInPaneId(pane_id) => {
@@ -15302,6 +15481,7 @@ pub(crate) fn screen_thread_main(
                 screen.render(None)?;
             },
             ScreenInstruction::PageScrollDownInPaneId(pane_id) => {
+                let was_scrolled = screen.pane_is_scrolled(pane_id);
                 let all_tabs = screen.get_tabs_mut();
                 for tab in all_tabs.values_mut() {
                     if tab.has_pane_with_pid(&pane_id) {
@@ -15317,7 +15497,11 @@ pub(crate) fn screen_thread_main(
                         break;
                     }
                 }
-                screen.sync_scroll_mode_for_pane_id(pane_id)?;
+                screen.sync_scroll_mode_for_pane_id_after_scroll_down(
+                    pane_id,
+                    was_scrolled,
+                    ScrollDownSource::Plugin,
+                )?;
                 screen.render(None)?;
             },
             ScreenInstruction::TogglePaneIdFullscreen(pane_id) => {
@@ -16207,6 +16391,7 @@ pub(crate) fn screen_thread_main(
                 screen.render(None)?;
             },
             ScreenInstruction::ScrollDownWithPaneId(pane_id, mut _completion_tx) => {
+                let was_scrolled = screen.pane_is_scrolled(pane_id);
                 let all_tabs = screen.get_tabs_mut();
                 let mut found = false;
                 for tab in all_tabs.values_mut() {
@@ -16223,7 +16408,11 @@ pub(crate) fn screen_thread_main(
                         c.set_error_message(format!("Pane with id {:?} not found", pane_id));
                     }
                 }
-                screen.sync_scroll_mode_for_pane_id(pane_id)?;
+                screen.sync_scroll_mode_for_pane_id_after_scroll_down(
+                    pane_id,
+                    was_scrolled,
+                    ScrollDownSource::Action,
+                )?;
                 screen.render(None)?;
             },
             ScreenInstruction::ScrollToTopWithPaneId(pane_id, mut _completion_tx) => {
@@ -16247,6 +16436,7 @@ pub(crate) fn screen_thread_main(
                 screen.render(None)?;
             },
             ScreenInstruction::ScrollToBottomWithPaneId(pane_id, mut _completion_tx) => {
+                let was_scrolled = screen.pane_is_scrolled(pane_id);
                 let all_tabs = screen.get_tabs_mut();
                 let mut found = false;
                 for tab in all_tabs.values_mut() {
@@ -16263,7 +16453,11 @@ pub(crate) fn screen_thread_main(
                         c.set_error_message(format!("Pane with id {:?} not found", pane_id));
                     }
                 }
-                screen.sync_scroll_mode_for_pane_id(pane_id)?;
+                screen.sync_scroll_mode_for_pane_id_after_scroll_down(
+                    pane_id,
+                    was_scrolled,
+                    ScrollDownSource::Action,
+                )?;
                 screen.render(None)?;
             },
             ScreenInstruction::PageScrollUpWithPaneId(pane_id, mut _completion_tx) => {
@@ -16287,6 +16481,7 @@ pub(crate) fn screen_thread_main(
                 screen.render(None)?;
             },
             ScreenInstruction::PageScrollDownWithPaneId(pane_id, mut _completion_tx) => {
+                let was_scrolled = screen.pane_is_scrolled(pane_id);
                 let all_tabs = screen.get_tabs_mut();
                 let mut found = false;
                 for tab in all_tabs.values_mut() {
@@ -16303,7 +16498,11 @@ pub(crate) fn screen_thread_main(
                         c.set_error_message(format!("Pane with id {:?} not found", pane_id));
                     }
                 }
-                screen.sync_scroll_mode_for_pane_id(pane_id)?;
+                screen.sync_scroll_mode_for_pane_id_after_scroll_down(
+                    pane_id,
+                    was_scrolled,
+                    ScrollDownSource::Action,
+                )?;
                 screen.render(None)?;
             },
             ScreenInstruction::HalfPageScrollUpWithPaneId(pane_id, mut _completion_tx) => {
@@ -16327,6 +16526,7 @@ pub(crate) fn screen_thread_main(
                 screen.render(None)?;
             },
             ScreenInstruction::HalfPageScrollDownWithPaneId(pane_id, mut _completion_tx) => {
+                let was_scrolled = screen.pane_is_scrolled(pane_id);
                 let all_tabs = screen.get_tabs_mut();
                 let mut found = false;
                 for tab in all_tabs.values_mut() {
@@ -16343,7 +16543,11 @@ pub(crate) fn screen_thread_main(
                         c.set_error_message(format!("Pane with id {:?} not found", pane_id));
                     }
                 }
-                screen.sync_scroll_mode_for_pane_id(pane_id)?;
+                screen.sync_scroll_mode_for_pane_id_after_scroll_down(
+                    pane_id,
+                    was_scrolled,
+                    ScrollDownSource::Action,
+                )?;
                 screen.render(None)?;
             },
             ScreenInstruction::ResizeWithPaneId(pane_id, strategy, mut _completion_tx) => {

@@ -1,6 +1,5 @@
 ---
 source: zellij-utils/src/kdl/mod.rs
-assertion_line: 10792
 expression: fake_config_stringified
 ---
 
@@ -396,6 +395,11 @@ web_client {
 // Whether scrolling a pane implicitly enters and exits Scroll mode
 // default is true
 // scroll_mode_sync false
+ 
+// When scroll_mode_sync is enabled, reaching the bottom of a pane stays in Scroll mode
+// and only exits on the next downward scroll
+// default is false
+// scroll_mode_exit_on_overscroll true
  
 // Whether to enable mouse hover visual effects (frame highlight and help text)
 // default is true

@@ -529,6 +529,13 @@ pub struct Options {
     #[serde(default)]
     pub scroll_mode_sync: Option<bool>,
 
+    /// When scroll_mode_sync is enabled, reaching the bottom of a pane stays in Scroll mode
+    /// and only exits on the next downward scroll
+    /// default is false
+    #[clap(long, value_parser)]
+    #[serde(default)]
+    pub scroll_mode_exit_on_overscroll: Option<bool>,
+
     /// Whether to enable mouse hover visual effects (frame highlight and help text)
     /// default is true
     #[clap(long, value_parser)]
@@ -833,6 +840,9 @@ impl Options {
         let advanced_mouse_actions = other.advanced_mouse_actions.or(self.advanced_mouse_actions);
         let mouse_scroll_resize = other.mouse_scroll_resize.or(self.mouse_scroll_resize);
         let scroll_mode_sync = other.scroll_mode_sync.or(self.scroll_mode_sync);
+        let scroll_mode_exit_on_overscroll = other
+            .scroll_mode_exit_on_overscroll
+            .or(self.scroll_mode_exit_on_overscroll);
         let mouse_hover_effects = other.mouse_hover_effects.or(self.mouse_hover_effects);
         let mouse_hover_tips = other.mouse_hover_tips.or(self.mouse_hover_tips);
         let visual_bell = other.visual_bell.or(self.visual_bell);
@@ -942,6 +952,7 @@ impl Options {
             advanced_mouse_actions,
             mouse_scroll_resize,
             scroll_mode_sync,
+            scroll_mode_exit_on_overscroll,
             mouse_hover_effects,
             mouse_hover_tips,
             visual_bell,
@@ -1069,6 +1080,9 @@ impl Options {
         let advanced_mouse_actions = other.advanced_mouse_actions.or(self.advanced_mouse_actions);
         let mouse_scroll_resize = other.mouse_scroll_resize.or(self.mouse_scroll_resize);
         let scroll_mode_sync = other.scroll_mode_sync.or(self.scroll_mode_sync);
+        let scroll_mode_exit_on_overscroll = other
+            .scroll_mode_exit_on_overscroll
+            .or(self.scroll_mode_exit_on_overscroll);
         let mouse_hover_effects = other.mouse_hover_effects.or(self.mouse_hover_effects);
         let mouse_hover_tips = other.mouse_hover_tips.or(self.mouse_hover_tips);
         let visual_bell = other.visual_bell.or(self.visual_bell);
@@ -1181,6 +1195,7 @@ impl Options {
             advanced_mouse_actions,
             mouse_scroll_resize,
             scroll_mode_sync,
+            scroll_mode_exit_on_overscroll,
             mouse_hover_effects,
             mouse_hover_tips,
             visual_bell,

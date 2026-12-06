@@ -5668,6 +5668,7 @@ setting_keys! {
     AdvancedMouseActions => (TopLevel, "advanced_mouse_actions", false, Flag),
     MouseScrollResize => (TopLevel, "mouse_scroll_resize", false, Flag),
     ScrollModeSync => (TopLevel, "scroll_mode_sync", false, Flag),
+    ScrollModeExitOnOverscroll => (TopLevel, "scroll_mode_exit_on_overscroll", false, Flag),
     MouseHoverEffects => (TopLevel, "mouse_hover_effects", false, Flag),
     MouseHoverTips => (TopLevel, "mouse_hover_tips", false, Flag),
     VisualBell => (TopLevel, "visual_bell", false, Flag),

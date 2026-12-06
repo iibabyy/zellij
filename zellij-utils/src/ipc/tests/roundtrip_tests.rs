@@ -555,6 +555,7 @@ fn test_client_messages() {
                 advanced_mouse_actions: Some(true),
                 mouse_scroll_resize: Some(true),
                 scroll_mode_sync: Some(true),
+                scroll_mode_exit_on_overscroll: Some(true),
                 web_server_ip: Some("1.1.1.1".parse().unwrap()),
                 web_server_port: Some(8080),
                 web_server_cert: Some(PathBuf::from("web_server_cert")),

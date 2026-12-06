@@ -634,6 +634,13 @@ fn describe_entry(key: SettingKey) -> SettingInfo {
             "true",
             Everyone,
         ),
+        SettingKey::ScrollModeExitOnOverscroll => info(
+            "Exit scroll mode on overscroll",
+            "Stay in scroll mode on reaching bottom; exit on next downward scroll",
+            Toggle,
+            "false",
+            Everyone,
+        ),
         SettingKey::MouseHoverEffects => info(
             "Hover effects",
             "Highlight frames and show help text on hover",
@@ -1932,7 +1939,8 @@ pub fn placement(key: SettingKey) -> (Category, &'static str) {
         Keybinds => (C::Keys, ""),
         DefaultMode | SupportKittyKeyboardProtocol => (C::Keyboard, "Input"),
         MouseMode | AdvancedMouseActions | MouseScrollResize | ScrollModeSync
-        | MouseHoverEffects | MouseHoverTips | FocusFollowsMouse | MouseClickThrough => {
+        | ScrollModeExitOnOverscroll | MouseHoverEffects | MouseHoverTips | FocusFollowsMouse
+        | MouseClickThrough => {
             (C::Mouse, "Mouse")
         },
         ContextMenuEnabled => (C::Mouse, "Right-click menu"),

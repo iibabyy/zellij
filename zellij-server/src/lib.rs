@@ -1403,6 +1403,10 @@ impl SessionMetaData {
                         .unwrap_or(true),
                     mouse_scroll_resize: new_config.options.mouse_scroll_resize.unwrap_or(true),
                     scroll_mode_sync: new_config.options.scroll_mode_sync.unwrap_or(true),
+                    scroll_mode_exit_on_overscroll: new_config
+                        .options
+                        .scroll_mode_exit_on_overscroll
+                        .unwrap_or(false),
                     mouse_hover_effects: new_config.options.mouse_hover_effects.unwrap_or(true),
                     mouse_hover_tips: new_config.options.mouse_hover_tips.unwrap_or(true),
                     visual_bell: new_config.options.visual_bell.unwrap_or(true),

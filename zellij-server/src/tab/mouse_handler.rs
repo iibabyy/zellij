@@ -87,6 +87,7 @@ pub struct MouseEffect {
     pub open_context_menu: Option<ContextMenuRequest>,
     pub run_actions: Option<Vec<Action>>,
     pub pane_resized: bool,
+    pub scrolled_down_pane: Option<PaneId>,
 }
 
 const CLICK_TIME_THRESHOLD_MS: u128 = 400;
@@ -2804,13 +2805,18 @@ impl MouseHandler {
                         .with_context(err_context)?;
                 }
             } else {
+                let pane_id = pane.pid();
                 pane.scroll_down(lines, client_id);
                 if !pane.is_scrolled() {
-                    if let PaneId::Terminal(pid) = pane.pid() {
+                    if let PaneId::Terminal(pid) = pane_id {
                         tab.process_pending_vte_events(pid)
                             .with_context(err_context)?;
                     }
                 }
+                return Ok(MouseEffect {
+                    scrolled_down_pane: Some(pane_id),
+                    ..MouseEffect::default()
+                });
             }
         }
         Ok(MouseEffect::default())

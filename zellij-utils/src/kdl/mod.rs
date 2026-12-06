@@ -3455,6 +3455,11 @@ impl Options {
         let scroll_mode_sync =
             kdl_property_first_arg_as_bool_or_error!(kdl_options, "scroll_mode_sync")
                 .map(|(v, _)| v);
+        let scroll_mode_exit_on_overscroll = kdl_property_first_arg_as_bool_or_error!(
+            kdl_options,
+            "scroll_mode_exit_on_overscroll"
+        )
+        .map(|(v, _)| v);
         let mouse_hover_effects =
             kdl_property_first_arg_as_bool_or_error!(kdl_options, "mouse_hover_effects")
                 .map(|(v, _)| v);
@@ -3647,6 +3652,7 @@ impl Options {
             advanced_mouse_actions,
             mouse_scroll_resize,
             scroll_mode_sync,
+            scroll_mode_exit_on_overscroll,
             mouse_hover_effects,
             mouse_hover_tips,
             visual_bell,
@@ -5268,6 +5274,34 @@ impl Options {
             None
         }
     }
+    fn scroll_mode_exit_on_overscroll_to_kdl(&self, add_comments: bool) -> Option<KdlNode> {
+        let comment_text = format!(
+            "{}\n{}\n{}\n{}",
+            " ",
+            "// When scroll_mode_sync is enabled, reaching the bottom of a pane stays in Scroll mode",
+            "// and only exits on the next downward scroll",
+            "// default is false",
+        );
+
+        let create_node = |node_value: bool| -> KdlNode {
+            let mut node = KdlNode::new("scroll_mode_exit_on_overscroll");
+            node.push(KdlValue::Bool(node_value));
+            node
+        };
+        if let Some(scroll_mode_exit_on_overscroll) = self.scroll_mode_exit_on_overscroll {
+            let mut node = create_node(scroll_mode_exit_on_overscroll);
+            if add_comments {
+                node.set_leading(format!("{}\n", comment_text));
+            }
+            Some(node)
+        } else if add_comments {
+            let mut node = create_node(true);
+            node.set_leading(format!("{}\n// ", comment_text));
+            Some(node)
+        } else {
+            None
+        }
+    }
     fn mouse_hover_tips_to_kdl(&self, add_comments: bool) -> Option<KdlNode> {
         let comment_text = format!(
             "{}\n{}\n{}",
@@ -6025,6 +6059,11 @@ impl Options {
         }
         if let Some(scroll_mode_sync) = self.scroll_mode_sync_to_kdl(add_comments) {
             nodes.push(scroll_mode_sync);
+        }
+        if let Some(scroll_mode_exit_on_overscroll) =
+            self.scroll_mode_exit_on_overscroll_to_kdl(add_comments)
+        {
+            nodes.push(scroll_mode_exit_on_overscroll);
         }
         if let Some(mouse_hover_effects) = self.mouse_hover_effects_to_kdl(add_comments) {
             nodes.push(mouse_hover_effects);
@@ -10500,6 +10539,42 @@ fn scroll_mode_sync_round_trips_through_kdl() {
         deserialized_from_serialized.scroll_mode_sync,
         Some(false),
         "scroll_mode_sync survives a serialize/parse round trip"
+    );
+}
+
+#[test]
+fn scroll_mode_exit_on_overscroll_from_kdl() {
+    let fake_config = r##"
+        scroll_mode_exit_on_overscroll true
+    "##;
+    let document: KdlDocument = fake_config.parse().unwrap();
+    let deserialized = Options::from_kdl(&document).unwrap();
+    assert_eq!(deserialized.scroll_mode_exit_on_overscroll, Some(true));
+
+    let empty_document: KdlDocument = "".parse().unwrap();
+    let deserialized_empty = Options::from_kdl(&empty_document).unwrap();
+    assert_eq!(
+        deserialized_empty.scroll_mode_exit_on_overscroll, None,
+        "an unspecified scroll_mode_exit_on_overscroll stays None so the default applies"
+    );
+}
+
+#[test]
+fn scroll_mode_exit_on_overscroll_round_trips_through_kdl() {
+    let fake_config = r##"
+        scroll_mode_exit_on_overscroll true
+    "##;
+    let document: KdlDocument = fake_config.parse().unwrap();
+    let deserialized = Options::from_kdl(&document).unwrap();
+    let mut serialized = Options::to_kdl(&deserialized, false);
+    let mut fake_document = KdlDocument::new();
+    fake_document.nodes_mut().append(&mut serialized);
+    let deserialized_from_serialized =
+        Options::from_kdl(&fake_document.to_string().parse::<KdlDocument>().unwrap()).unwrap();
+    assert_eq!(
+        deserialized_from_serialized.scroll_mode_exit_on_overscroll,
+        Some(true),
+        "scroll_mode_exit_on_overscroll survives a serialize/parse round trip"
     );
 }
 

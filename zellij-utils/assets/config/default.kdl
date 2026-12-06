@@ -579,6 +579,12 @@ context_menu {
 //
 // scroll_mode_sync false
 
+// When scroll_mode_sync is enabled, reaching the bottom of a pane stays in Scroll mode
+// and only exits on the next downward scroll
+// Default: false
+//
+// scroll_mode_exit_on_overscroll true
+
 // Whether to enable mouse hover visual effects (frame highlight and help text)
 // Default: true
 //

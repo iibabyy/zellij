@@ -1392,6 +1392,7 @@ message Options {
   optional bool show_setup_screen = 89;
   optional bool redact_diagnostics = 90;
   optional bool resurrect_with_shell = 91;
+  optional bool scroll_mode_exit_on_overscroll = 92;
 }
 
 enum OnForceClose {

@@ -1,6 +1,5 @@
 ---
 source: zellij-utils/src/setup.rs
-assertion_line: 907
 expression: "format!(\"{:#?}\", options)"
 ---
 Options {
@@ -60,6 +59,7 @@ Options {
     advanced_mouse_actions: None,
     mouse_scroll_resize: None,
     scroll_mode_sync: None,
+    scroll_mode_exit_on_overscroll: None,
     mouse_hover_effects: None,
     mouse_hover_tips: None,
     visual_bell: None,

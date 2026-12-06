@@ -72,6 +72,7 @@ fn every_option_set() -> Options {
         advanced_mouse_actions: Some(false),
         mouse_scroll_resize: Some(false),
         scroll_mode_sync: Some(false),
+        scroll_mode_exit_on_overscroll: Some(true),
         mouse_hover_effects: Some(false),
         mouse_hover_tips: Some(false),
         visual_bell: Some(false),
