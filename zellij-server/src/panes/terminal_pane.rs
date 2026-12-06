@@ -361,6 +361,13 @@ impl Pane for TerminalPane {
     fn is_mid_frame(&self) -> bool {
         self.grid.is_mid_frame()
     }
+    fn synchronized_render_deadline(&self) -> Option<std::time::Instant> {
+        if self.should_render() && self.get_content_rows() > 0 && self.get_content_columns() > 0 {
+            self.grid.synchronized_render_deadline()
+        } else {
+            None
+        }
+    }
     fn adjust_input_to_terminal(
         &mut self,
         key_with_modifier: &Option<KeyWithModifier>,
@@ -1221,6 +1228,12 @@ impl Pane for TerminalPane {
     }
     fn is_alternate_mode_active(&self) -> bool {
         self.grid.is_alternate_mode_active()
+    }
+    fn grid_diagnostics(&self) -> Option<zellij_utils::diagnostics::GridDiagnostics> {
+        Some(self.grid.diagnostics())
+    }
+    fn grid_count(&self) -> usize {
+        1
     }
     fn hold(&mut self, exit_status: Option<i32>, is_first_run: bool, run_command: RunCommand) {
         self.invoked_with = Some(Run::Command(run_command.clone()));

@@ -3437,6 +3437,9 @@ impl Options {
         let show_startup_tips =
             kdl_property_first_arg_as_bool_or_error!(kdl_options, "show_startup_tips")
                 .map(|(v, _)| v);
+        let redact_diagnostics =
+            kdl_property_first_arg_as_bool_or_error!(kdl_options, "redact_diagnostics")
+                .map(|(v, _)| v);
         let show_release_notes =
             kdl_property_first_arg_as_bool_or_error!(kdl_options, "show_release_notes")
                 .map(|(v, _)| v);
@@ -3638,6 +3641,7 @@ impl Options {
             stacked_pane_list,
             stacked_pane_list_orientation,
             show_startup_tips,
+            redact_diagnostics,
             show_release_notes,
             show_setup_screen,
             advanced_mouse_actions,
@@ -5073,6 +5077,40 @@ impl Options {
             None
         }
     }
+    fn redact_diagnostics_to_kdl(&self, add_comments: bool) -> Option<KdlNode> {
+        let comment_text = format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            " ",
+            "// Whether diagnostics (DevTools, zellij action dump-diagnostics) leave out",
+            "// text from outside Zellij: plugins' arguments, paths, URLs, file names and",
+            "// error details, which stay in Zellij's log, and in DevTools pane titles and",
+            "// tab names. A plugin's own file name or alias remains: check it before",
+            "// sharing a report publicly. Off, every diagnostics reader sees full details,",
+            "// of errors logged earlier too: turn it off only to investigate locally. It",
+            "// is the session's: on while any attached client turns it on.",
+            "// Default: true",
+            "// ",
+        );
+
+        let create_node = |node_value: bool| -> KdlNode {
+            let mut node = KdlNode::new("redact_diagnostics");
+            node.push(KdlValue::Bool(node_value));
+            node
+        };
+        if let Some(redact_diagnostics) = self.redact_diagnostics {
+            let mut node = create_node(redact_diagnostics);
+            if add_comments {
+                node.set_leading(format!("{}\n", comment_text));
+            }
+            Some(node)
+        } else if add_comments {
+            let mut node = create_node(false);
+            node.set_leading(format!("{}\n// ", comment_text));
+            Some(node)
+        } else {
+            None
+        }
+    }
     fn show_startup_tips_to_kdl(&self, add_comments: bool) -> Option<KdlNode> {
         let comment_text = format!(
             "{}\n{}\n{}\n{}",
@@ -5969,6 +6007,9 @@ impl Options {
         }
         if let Some(show_startup_tips) = self.show_startup_tips_to_kdl(add_comments) {
             nodes.push(show_startup_tips);
+        }
+        if let Some(redact_diagnostics) = self.redact_diagnostics_to_kdl(add_comments) {
+            nodes.push(redact_diagnostics);
         }
         if let Some(show_release_notes) = self.show_release_notes_to_kdl(add_comments) {
             nodes.push(show_release_notes);
@@ -8409,6 +8450,11 @@ impl SessionInfo {
             .and_then(|n| n.entries().iter().next())
             .and_then(|e| e.value().as_bool())
             .unwrap_or(false);
+        let web_sharing_disabled = kdl_document
+            .get("web_sharing_disabled")
+            .and_then(|n| n.entries().iter().next())
+            .and_then(|e| e.value().as_bool())
+            .unwrap_or(false);
         Ok(SessionInfo {
             name,
             tabs,
@@ -8423,6 +8469,7 @@ impl SessionInfo {
             pane_history,
             creation_time,
             attention_muted,
+            web_sharing_disabled,
         })
     }
     pub fn to_string(&self) -> String {
@@ -8534,6 +8581,11 @@ impl SessionInfo {
             let mut attention_muted_node = KdlNode::new("attention_muted");
             attention_muted_node.push(true);
             kdl_document.nodes_mut().push(attention_muted_node);
+        }
+        if self.web_sharing_disabled {
+            let mut web_sharing_disabled_node = KdlNode::new("web_sharing_disabled");
+            web_sharing_disabled_node.push(true);
+            kdl_document.nodes_mut().push(web_sharing_disabled_node);
         }
 
         kdl_document.fmt();
@@ -9138,6 +9190,7 @@ fn serialize_and_deserialize_session_info_with_data() {
         pane_history: Default::default(),
         creation_time: Duration::from_secs(300),
         attention_muted: Default::default(),
+        web_sharing_disabled: Default::default(),
     };
     let serialized = session_info.to_string();
     let deserealized = SessionInfo::from_string(&serialized, "not this session").unwrap();

@@ -10,7 +10,7 @@ pub struct EventNameList {
 pub struct Event {
     #[prost(enumeration="EventType", tag="1")]
     pub name: i32,
-    #[prost(oneof="event::Payload", tags="2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 63, 64")]
+    #[prost(oneof="event::Payload", tags="2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 63, 64, 65, 66, 67")]
     pub payload: ::core::option::Option<event::Payload>,
 }
 /// Nested message and enum types in `Event`.
@@ -140,6 +140,12 @@ pub mod event {
         LiveViewStateChangedPayload(super::LiveViewStateChangedPayload),
         #[prost(message, tag="64")]
         PluginSettingsEntriesPayload(super::PluginSettingsEntriesPayload),
+        #[prost(string, tag="65")]
+        RemoteConnectionsUpdatePayload(::prost::alloc::string::String),
+        #[prost(message, tag="66")]
+        DiagnosticsPayload(super::super::diagnostics::DiagnosticsReport),
+        #[prost(message, tag="67")]
+        PluginApiTracePayload(super::super::diagnostics::ApiTraceBatch),
     }
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
@@ -191,6 +197,10 @@ pub struct GlobalSessionAttention {
     pub name: ::prost::alloc::string::String,
     #[prost(message, optional, tag="2")]
     pub attention: ::core::option::Option<SessionAttention>,
+    #[prost(string, optional, tag="3")]
+    pub host_url: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag="4")]
+    pub host_name: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -203,6 +213,8 @@ pub struct GlobalAttentionUpdatePayload {
     pub badge_colors: ::prost::alloc::vec::Vec<StatusColor>,
     #[prost(bool, tag="4")]
     pub attention_disabled: bool,
+    #[prost(string, repeated, tag="5")]
+    pub remote_problems: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -229,6 +241,8 @@ pub struct SessionHistoryUpdatePayload {
     pub arrival: ::core::option::Option<SessionArrival>,
     #[prost(uint64, tag="7")]
     pub arrived_at_ms: u64,
+    #[prost(string, optional, tag="8")]
+    pub home: ::core::option::Option<::prost::alloc::string::String>,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -969,6 +983,8 @@ pub struct SessionManifest {
     pub creation_time: u64,
     #[prost(bool, tag="13")]
     pub attention_muted: bool,
+    #[prost(bool, tag="14")]
+    pub web_sharing_disabled: bool,
 }
 #[allow(clippy::derive_partial_eq_without_eq)]
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1683,6 +1699,9 @@ pub enum EventType {
     DesktopIntegration = 69,
     LiveViewStateChanged = 71,
     PluginSettingsEntries = 72,
+    RemoteConnectionsUpdate = 73,
+    Diagnostics = 74,
+    PluginApiTrace = 75,
 }
 impl EventType {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -1761,6 +1780,9 @@ impl EventType {
             EventType::DesktopIntegration => "DesktopIntegration",
             EventType::LiveViewStateChanged => "LiveViewStateChanged",
             EventType::PluginSettingsEntries => "PluginSettingsEntries",
+            EventType::RemoteConnectionsUpdate => "RemoteConnectionsUpdate",
+            EventType::Diagnostics => "Diagnostics",
+            EventType::PluginApiTrace => "PluginApiTrace",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1836,6 +1858,9 @@ impl EventType {
             "DesktopIntegration" => Some(Self::DesktopIntegration),
             "LiveViewStateChanged" => Some(Self::LiveViewStateChanged),
             "PluginSettingsEntries" => Some(Self::PluginSettingsEntries),
+            "RemoteConnectionsUpdate" => Some(Self::RemoteConnectionsUpdate),
+            "Diagnostics" => Some(Self::Diagnostics),
+            "PluginApiTrace" => Some(Self::PluginApiTrace),
             _ => None,
         }
     }
@@ -2349,6 +2374,7 @@ pub enum MirrorClosedReason {
     MirrorConnectionLost = 7,
     MirrorProtocolError = 8,
     MirrorContainsViewer = 9,
+    MirrorNotShared = 10,
 }
 impl MirrorClosedReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2367,6 +2393,7 @@ impl MirrorClosedReason {
             MirrorClosedReason::MirrorConnectionLost => "MirrorConnectionLost",
             MirrorClosedReason::MirrorProtocolError => "MirrorProtocolError",
             MirrorClosedReason::MirrorContainsViewer => "MirrorContainsViewer",
+            MirrorClosedReason::MirrorNotShared => "MirrorNotShared",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2382,6 +2409,7 @@ impl MirrorClosedReason {
             "MirrorConnectionLost" => Some(Self::MirrorConnectionLost),
             "MirrorProtocolError" => Some(Self::MirrorProtocolError),
             "MirrorContainsViewer" => Some(Self::MirrorContainsViewer),
+            "MirrorNotShared" => Some(Self::MirrorNotShared),
             _ => None,
         }
     }
