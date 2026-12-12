@@ -2164,7 +2164,6 @@ pub(crate) struct Screen {
     mouse_scroll_resize: bool,
     scroll_mode_sync: bool,
     scroll_mode_exit_on_overscroll: bool,
-    wheel_bottom_scroll_at: HashMap<ClientId, Instant>,
     plugin_bottom_scroll_at: HashMap<ClientId, Instant>,
     mouse_hover_effects: bool,
     mouse_hover_tips: bool,
@@ -2550,7 +2549,6 @@ impl Screen {
             mouse_scroll_resize,
             scroll_mode_sync,
             scroll_mode_exit_on_overscroll: false,
-            wheel_bottom_scroll_at: HashMap::new(),
             plugin_bottom_scroll_at: HashMap::new(),
             mouse_hover_effects,
             mouse_hover_tips,
@@ -8564,7 +8562,6 @@ impl Screen {
             .unwrap_or(false)
     }
     fn clear_scroll_bottom_guards(&mut self, client_id: ClientId) {
-        self.wheel_bottom_scroll_at.remove(&client_id);
         self.plugin_bottom_scroll_at.remove(&client_id);
     }
     fn sync_scroll_mode_if_scroll_changed(
@@ -8587,7 +8584,6 @@ impl Screen {
         was_scrolled: bool,
         source: ScrollDownSource,
     ) -> Result<()> {
-        const WHEEL_OVERSCROLL_GESTURE_GAP: Duration = Duration::from_millis(150);
         const PLUGIN_OVERSCROLL_GESTURE_GAP: Duration = Duration::from_millis(80);
 
         if !self.scroll_mode_exit_on_overscroll {
@@ -8598,39 +8594,27 @@ impl Screen {
             self.clear_scroll_bottom_guards(client_id);
             return Ok(());
         }
+        if source == ScrollDownSource::Wheel {
+            self.clear_scroll_bottom_guards(client_id);
+            return self.sync_scroll_mode_on_focus(client_id);
+        }
         if was_scrolled {
             // Just reached the bottom: stay in Scroll mode. For continuous streams
-            // (trackpad inertia or animated plugin scrolls), record the timestamp so
-            // trailing ticks from the same gesture don't immediately exit Scroll mode.
+            // (animated plugin scrolls), record the timestamp so trailing ticks from
+            // the same gesture don't immediately exit Scroll mode.
             let now = Instant::now();
             match source {
                 ScrollDownSource::Action => self.clear_scroll_bottom_guards(client_id),
-                ScrollDownSource::Wheel => {
-                    self.plugin_bottom_scroll_at.remove(&client_id);
-                    self.wheel_bottom_scroll_at.insert(client_id, now);
-                },
                 ScrollDownSource::Plugin => {
-                    self.wheel_bottom_scroll_at.remove(&client_id);
                     self.plugin_bottom_scroll_at.insert(client_id, now);
                 },
+                ScrollDownSource::Wheel => unreachable!(),
             }
             return Ok(());
         }
         let now = Instant::now();
         let suppressed = match source {
             ScrollDownSource::Action => false,
-            ScrollDownSource::Wheel => self
-                .wheel_bottom_scroll_at
-                .get_mut(&client_id)
-                .map(|last| {
-                    if now.duration_since(*last) < WHEEL_OVERSCROLL_GESTURE_GAP {
-                        *last = now;
-                        true
-                    } else {
-                        false
-                    }
-                })
-                .unwrap_or(false),
             ScrollDownSource::Plugin => self
                 .plugin_bottom_scroll_at
                 .get_mut(&client_id)
@@ -8643,6 +8627,7 @@ impl Screen {
                     }
                 })
                 .unwrap_or(false),
+            ScrollDownSource::Wheel => unreachable!(),
         };
         if suppressed {
             return Ok(());

@@ -14152,7 +14152,7 @@ pub fn scroll_mode_exit_on_overscroll_for_scroll_actions() {
 }
 
 #[test]
-pub fn scroll_mode_exit_on_overscroll_for_mouse_wheel() {
+pub fn scroll_mode_exit_on_overscroll_does_not_delay_mouse_wheel() {
     let size = Size { cols: 80, rows: 10 };
     let mut initial_layout = TiledPaneLayout::default();
     initial_layout.children_split_direction = SplitDirection::Vertical;
@@ -14160,6 +14160,7 @@ pub fn scroll_mode_exit_on_overscroll_for_mouse_wheel() {
     let mut mock_screen = MockScreen::new(size);
     mock_screen.config.options.scroll_mode_exit_on_overscroll = Some(true);
     let client_id = mock_screen.main_client_id;
+    let session_metadata = mock_screen.clone_session_metadata();
     let screen_thread = mock_screen.run(Some(initial_layout), vec![]);
     let received_server_instructions = Arc::new(Mutex::new(vec![]));
     let server_receiver = mock_screen.server_receiver.take().unwrap();
@@ -14205,34 +14206,7 @@ pub fn scroll_mode_exit_on_overscroll_for_mouse_wheel() {
     std::thread::sleep(std::time::Duration::from_millis(60));
     received_server_instructions.lock().unwrap().clear();
 
-    // First wheel down reaches bottom -> stays in Scroll mode
-    let _ = mock_screen.to_screen.send(ScreenInstruction::MouseEvent(
-        MouseEvent::new_scroll_down_event(Position::new(5, 10)),
-        client_id,
-        None,
-    ));
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    assert_eq!(
-        last_change_mode_for_client(&received_server_instructions, client_id),
-        None,
-        "wheel scroll reaching bottom should stay in Scroll mode",
-    );
-
-    // Rapid trailing tick (within inertia gesture gap) -> stays in Scroll mode
-    let _ = mock_screen.to_screen.send(ScreenInstruction::MouseEvent(
-        MouseEvent::new_scroll_down_event(Position::new(5, 10)),
-        client_id,
-        None,
-    ));
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    assert_eq!(
-        last_change_mode_for_client(&received_server_instructions, client_id),
-        None,
-        "trailing inertia wheel tick should not immediately exit Scroll mode",
-    );
-
-    // Distinct follow-up wheel scroll after gesture gap -> exits Scroll mode
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    // First wheel down reaches bottom -> exits Scroll mode immediately
     let _ = mock_screen.to_screen.send(ScreenInstruction::MouseEvent(
         MouseEvent::new_scroll_down_event(Position::new(5, 10)),
         client_id,
@@ -14242,7 +14216,56 @@ pub fn scroll_mode_exit_on_overscroll_for_mouse_wheel() {
     assert_eq!(
         last_change_mode_for_client(&received_server_instructions, client_id),
         Some(InputMode::Normal),
-        "follow-up wheel scroll down at bottom should exit Scroll mode",
+        "wheel scroll reaching bottom should exit Scroll mode immediately",
+    );
+
+    // Also verify wheel down exits immediately when already at bottom in Scroll mode
+    let _ = mock_screen.to_screen.send(ScreenInstruction::ChangeMode(
+        InputMode::Normal,
+        None,
+        client_id,
+        None,
+    ));
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    received_server_instructions.lock().unwrap().clear();
+
+    send_cli_action_to_server(
+        &session_metadata,
+        CliAction::ScrollUp { pane_id: None },
+        client_id,
+    );
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let _ = mock_screen.to_screen.send(ScreenInstruction::ChangeMode(
+        InputMode::Scroll,
+        None,
+        client_id,
+        None,
+    ));
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    received_server_instructions.lock().unwrap().clear();
+
+    send_cli_action_to_server(
+        &session_metadata,
+        CliAction::ScrollToBottom { pane_id: None },
+        client_id,
+    );
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert_eq!(
+        last_change_mode_for_client(&received_server_instructions, client_id),
+        None,
+        "keyboard scroll to bottom should stay in Scroll mode",
+    );
+
+    let _ = mock_screen.to_screen.send(ScreenInstruction::MouseEvent(
+        MouseEvent::new_scroll_down_event(Position::new(5, 10)),
+        client_id,
+        None,
+    ));
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    assert_eq!(
+        last_change_mode_for_client(&received_server_instructions, client_id),
+        Some(InputMode::Normal),
+        "wheel scroll down at bottom should exit Scroll mode immediately",
     );
 
     mock_screen.teardown(vec![server_thread, screen_thread]);
