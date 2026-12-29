@@ -2165,6 +2165,7 @@ pub(crate) struct Screen {
     scroll_mode_sync: bool,
     scroll_mode_exit_on_overscroll: bool,
     plugin_bottom_scroll_at: HashMap<ClientId, Instant>,
+    scroll_mode_panes: HashMap<ClientId, HashSet<PaneId>>,
     mouse_hover_effects: bool,
     mouse_hover_tips: bool,
     visual_bell: bool,
@@ -2550,6 +2551,7 @@ impl Screen {
             scroll_mode_sync,
             scroll_mode_exit_on_overscroll: false,
             plugin_bottom_scroll_at: HashMap::new(),
+            scroll_mode_panes: HashMap::new(),
             mouse_hover_effects,
             mouse_hover_tips,
             visual_bell,
@@ -3090,6 +3092,9 @@ impl Screen {
         let popups_of_closed_tab = tab_to_close.drain_popups();
         self.close_popups_of_closed_tab(popups_of_closed_tab);
         let mut pane_ids = tab_to_close.get_all_pane_ids();
+        for p_id in &pane_ids {
+            self.remove_pane_from_saved_scroll_mode(*p_id);
+        }
 
         // here we extract the suppressed panes (these are background panes that don't care which
         // tab they are in, and in the future we should probably make them global to screen rather
@@ -7034,6 +7039,7 @@ impl Screen {
         self.last_client_input.remove(&client_id);
         self.last_mouse_positions.remove(&client_id);
         self.clear_scroll_bottom_guards(client_id);
+        self.scroll_mode_panes.remove(&client_id);
         let passthrough_panes: Vec<PaneId> = self
             .nested_guest_choices
             .iter()
@@ -8246,6 +8252,16 @@ impl Screen {
         base_mode: Option<InputMode>,
         client_id: ClientId,
     ) -> Result<()> {
+        self.change_mode_with_completion(new_mode, base_mode, client_id, None)
+    }
+
+    pub fn change_mode_with_completion(
+        &mut self,
+        new_mode: InputMode,
+        base_mode: Option<InputMode>,
+        client_id: ClientId,
+        completion_tx: Option<NotificationEnd>,
+    ) -> Result<()> {
         self.ensure_client_keybinds(client_id);
         let mut mode_info = self
             .mode_info
@@ -8255,6 +8271,21 @@ impl Screen {
         let previous_mode = mode_info.mode;
         if previous_mode != new_mode {
             self.clear_scroll_bottom_guards(client_id);
+        }
+        let default_mode = base_mode
+            .or(self.default_mode_info.base_mode)
+            .unwrap_or(self.default_mode_info.mode);
+        if self.scroll_mode_sync && default_mode != InputMode::Scroll {
+            if new_mode == InputMode::Scroll {
+                self.mark_active_pane_in_scroll_mode(client_id);
+            } else if new_mode == default_mode
+                && matches!(
+                    previous_mode,
+                    InputMode::Scroll | InputMode::Search | InputMode::EnterSearch
+                )
+            {
+                self.clear_active_pane_saved_scroll_mode(client_id);
+            }
         }
         mode_info.mode = new_mode;
         mode_info.base_mode = base_mode;
@@ -8317,6 +8348,30 @@ impl Screen {
         if let Some(error_text) = session_rename_error {
             log::error!("{}", error_text);
             self.show_session_rename_error(client_id, error_text);
+        }
+        // Leaving a transient mode (Tab, Pane, ...) for the default mode should put the client
+        // back in Scroll if the focused pane is one it was scrolling.
+        let exited_non_scroll_mode_to_default = new_mode == default_mode
+            && previous_mode != default_mode
+            && !matches!(
+                previous_mode,
+                InputMode::Scroll | InputMode::Search | InputMode::EnterSearch
+            );
+        if exited_non_scroll_mode_to_default
+            && self.scroll_mode_sync
+            && default_mode != InputMode::Scroll
+            && self.active_pane_wants_scroll_mode(client_id)
+        {
+            self.bus
+                .senders
+                .send_to_server(ServerInstruction::ChangeMode(
+                    client_id,
+                    InputMode::Scroll,
+                    completion_tx,
+                ))
+                .with_context(|| {
+                    format!("failed to sync scroll mode on mode exit for client {client_id}")
+                })?;
         }
         Ok(())
     }
@@ -8534,8 +8589,8 @@ impl Screen {
             None if self.active_tab_ids.contains_key(&client_id) => default_mode,
             None => return Ok(()),
         };
-        let active_pane_is_scrolled = self.active_pane_is_scrolled(client_id);
-        let new_mode = match (current_mode, active_pane_is_scrolled) {
+        let active_pane_wants_scroll = self.active_pane_wants_scroll_mode(client_id);
+        let new_mode = match (current_mode, active_pane_wants_scroll) {
             (mode, true) if mode == default_mode => InputMode::Scroll,
             (InputMode::Scroll, false) => default_mode,
             _ => return Ok(()),
@@ -8552,6 +8607,48 @@ impl Screen {
     fn active_pane_is_scrolled(&self, client_id: ClientId) -> bool {
         self.get_active_tab(client_id)
             .map(|tab| tab.active_pane_is_scrolled(client_id))
+            .unwrap_or(false)
+    }
+    fn mark_active_pane_in_scroll_mode(&mut self, client_id: ClientId) {
+        if let Some(active_pane_id) = self.get_active_pane_id(&client_id) {
+            self.scroll_mode_panes
+                .entry(client_id)
+                .or_default()
+                .insert(active_pane_id);
+        }
+    }
+    fn clear_active_pane_saved_scroll_mode(&mut self, client_id: ClientId) {
+        if let Some(active_pane_id) = self.get_active_pane_id(&client_id) {
+            if let Some(panes) = self.scroll_mode_panes.get_mut(&client_id) {
+                panes.remove(&active_pane_id);
+            }
+        }
+    }
+    fn clear_saved_scroll_mode_for_focused_pane(&mut self, pane_id: PaneId) {
+        let client_ids: Vec<ClientId> = self.active_tab_ids.keys().copied().collect();
+        for client_id in client_ids {
+            if self.get_active_pane_id(&client_id) == Some(pane_id) {
+                if let Some(panes) = self.scroll_mode_panes.get_mut(&client_id) {
+                    panes.remove(&pane_id);
+                }
+            }
+        }
+    }
+    fn remove_pane_from_saved_scroll_mode(&mut self, pane_id: PaneId) {
+        for panes in self.scroll_mode_panes.values_mut() {
+            panes.remove(&pane_id);
+        }
+    }
+    fn active_pane_wants_scroll_mode(&self, client_id: ClientId) -> bool {
+        if self.active_pane_is_scrolled(client_id) {
+            return true;
+        }
+        self.get_active_pane_id(&client_id)
+            .and_then(|pane_id| {
+                self.scroll_mode_panes
+                    .get(&client_id)
+                    .map(|panes| panes.contains(&pane_id))
+            })
             .unwrap_or(false)
     }
     fn pane_is_scrolled(&self, pane_id: PaneId) -> bool {
@@ -8576,6 +8673,9 @@ impl Screen {
         if is_scrolled == was_scrolled {
             return Ok(());
         }
+        if !is_scrolled {
+            self.clear_active_pane_saved_scroll_mode(client_id);
+        }
         self.sync_scroll_mode_on_focus(client_id)
     }
     fn sync_scroll_mode_after_scroll_down(
@@ -8596,6 +8696,7 @@ impl Screen {
         }
         if source == ScrollDownSource::Wheel {
             self.clear_scroll_bottom_guards(client_id);
+            self.clear_active_pane_saved_scroll_mode(client_id);
             return self.sync_scroll_mode_on_focus(client_id);
         }
         if was_scrolled {
@@ -8633,6 +8734,7 @@ impl Screen {
             return Ok(());
         }
         self.clear_scroll_bottom_guards(client_id);
+        self.clear_active_pane_saved_scroll_mode(client_id);
         self.sync_scroll_mode_on_focus(client_id)
     }
     fn sync_scroll_mode_for_pane_id(&mut self, pane_id: PaneId) -> Result<()> {
@@ -8651,6 +8753,9 @@ impl Screen {
         source: ScrollDownSource,
     ) -> Result<()> {
         if !self.scroll_mode_exit_on_overscroll {
+            if !self.pane_is_scrolled(pane_id) {
+                self.clear_saved_scroll_mode_for_focused_pane(pane_id);
+            }
             return self.sync_scroll_mode_for_pane_id(pane_id);
         }
         let client_ids: Vec<ClientId> = self.active_tab_ids.keys().copied().collect();
@@ -9759,6 +9864,9 @@ impl Screen {
         self.advanced_mouse_actions = advanced_mouse_actions;
         self.mouse_scroll_resize = mouse_scroll_resize;
         self.scroll_mode_sync = scroll_mode_sync;
+        if !scroll_mode_sync {
+            self.scroll_mode_panes.clear();
+        }
         self.scroll_mode_exit_on_overscroll = scroll_mode_exit_on_overscroll;
         self.mouse_hover_effects = mouse_hover_effects;
         self.mouse_hover_tips = mouse_hover_tips;
@@ -12812,6 +12920,7 @@ pub(crate) fn screen_thread_main(
                     |tab: &mut Tab, client_id: ClientId| tab
                         .clear_active_terminal_scroll(client_id), ?
                 );
+                screen.clear_active_pane_saved_scroll_mode(client_id);
                 screen.sync_scroll_mode_if_scroll_changed(client_id, was_scrolled)?;
                 screen.render(None)?;
             },
@@ -12825,6 +12934,11 @@ pub(crate) fn screen_thread_main(
                 let new_pane_id = screen.get_active_pane_id(&client_id);
                 if let (Some(old), Some(new)) = (old_pane_id, new_pane_id) {
                     screen.report_key_passthrough_state(client_id, old, new);
+                }
+                if let Some(old) = old_pane_id {
+                    if !screen.tabs.values().any(|tab| tab.has_pane_with_pid(&old)) {
+                        screen.remove_pane_from_saved_scroll_mode(old);
+                    }
                 }
                 screen.close_popups_with_missing_anchor();
                 screen.sync_scroll_mode_on_focus(client_id)?;
@@ -12970,6 +13084,7 @@ pub(crate) fn screen_thread_main(
                 };
                 let _ = screen.bus.senders.send_to_pty(pty_cleanup);
 
+                screen.remove_pane_from_saved_scroll_mode(id);
                 let connected_client_ids: Vec<ClientId> =
                     screen.active_tab_ids.keys().copied().collect();
                 for connected_client_id in connected_client_ids {
@@ -13609,10 +13724,10 @@ pub(crate) fn screen_thread_main(
                 input_mode,
                 base_mode,
                 client_id,
-                _completion_tx, // the action ends here, dropping this will release anything
-                                // waiting for it
+                completion_tx, // dropping this releases anything waiting for it; it is handed
+                               // to the scroll mode re-sync when that happens
             ) => {
-                screen.change_mode(input_mode, base_mode, client_id)?;
+                screen.change_mode_with_completion(input_mode, base_mode, client_id, completion_tx)?;
                 screen.render(None)?;
             },
             ScreenInstruction::ChangeModeForAllClients(

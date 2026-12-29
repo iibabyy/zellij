@@ -14360,6 +14360,229 @@ pub fn scroll_mode_exit_on_overscroll_for_plugin_scroll() {
     mock_screen.teardown(vec![server_thread, screen_thread]);
 }
 
+fn open_second_tab(to_screen: &SenderWithContext<ScreenInstruction>, client_id: ClientId) {
+    let _ = to_screen.send(ScreenInstruction::NewTab(
+        None,
+        None,
+        Some(TiledPaneLayout::default()),
+        vec![],
+        None,
+        (Some(vec![]), Some(vec![])),
+        None,
+        false,
+        true,
+        (client_id, false),
+        None,
+    ));
+    let _ = to_screen.send(ScreenInstruction::ApplyLayout(
+        TiledPaneLayout::default(),
+        vec![],
+        vec![(2, None)],
+        vec![],
+        HashMap::new(),
+        1,
+        true,
+        (client_id, false),
+        None,
+        None,
+    ));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+}
+
+fn go_to_tab_and_wait(session_metadata: &SessionMetaData, index: u32, client_id: ClientId) {
+    send_cli_action_to_server(session_metadata, CliAction::GoToTab { index }, client_id);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+}
+
+fn send_mode_and_wait(
+    to_screen: &SenderWithContext<ScreenInstruction>,
+    mode: InputMode,
+    base_mode: InputMode,
+    client_id: ClientId,
+) {
+    let _ = to_screen.send(ScreenInstruction::ChangeMode(
+        mode,
+        Some(base_mode),
+        client_id,
+        None,
+    ));
+    std::thread::sleep(std::time::Duration::from_millis(60));
+}
+
+#[test]
+pub fn exiting_a_transient_mode_on_a_scrolled_pane_enters_scroll_mode() {
+    for default_mode in [InputMode::Locked, InputMode::Normal] {
+        let size = Size { cols: 80, rows: 10 };
+        let mut initial_layout = TiledPaneLayout::default();
+        initial_layout.children_split_direction = SplitDirection::Vertical;
+        initial_layout.children = vec![TiledPaneLayout::default(), TiledPaneLayout::default()];
+        let mut mock_screen = MockScreen::new(size);
+        mock_screen.config.options.default_mode = Some(default_mode);
+        let client_id = mock_screen.main_client_id;
+        let session_metadata = mock_screen.clone_session_metadata();
+        let screen_thread = mock_screen.run(Some(initial_layout), vec![]);
+        let received_server_instructions = Arc::new(Mutex::new(vec![]));
+        let server_receiver = mock_screen.server_receiver.take().unwrap();
+        let server_thread = log_actions_in_thread!(
+            received_server_instructions,
+            ServerInstruction::KillSession,
+            server_receiver
+        );
+
+        fill_and_scroll_focused_pane(&mock_screen.to_screen, &session_metadata, client_id);
+        send_mode_and_wait(&mock_screen.to_screen, default_mode, default_mode, client_id);
+        let transient_mode = if default_mode == InputMode::Locked {
+            InputMode::Tab
+        } else {
+            InputMode::Pane
+        };
+        send_mode_and_wait(&mock_screen.to_screen, transient_mode, default_mode, client_id);
+        received_server_instructions.lock().unwrap().clear();
+
+        // moving focus around inside the transient mode must not touch the mode
+        for direction in [Direction::Right, Direction::Left] {
+            send_cli_action_to_server(
+                &session_metadata,
+                CliAction::MoveFocus { direction },
+                client_id,
+            );
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        assert_eq!(
+            last_change_mode_for_client(&received_server_instructions, client_id),
+            None,
+            "{default_mode:?}: focus changes inside {transient_mode:?} should not change the mode",
+        );
+
+        send_mode_and_wait(&mock_screen.to_screen, default_mode, default_mode, client_id);
+        assert_eq!(
+            last_change_mode_for_client(&received_server_instructions, client_id),
+            Some(InputMode::Scroll),
+            "{default_mode:?}: leaving {transient_mode:?} on a scrolled pane should enter Scroll mode",
+        );
+
+        // explicitly leaving Scroll mode must not bounce back into it
+        send_mode_and_wait(&mock_screen.to_screen, InputMode::Scroll, default_mode, client_id);
+        received_server_instructions.lock().unwrap().clear();
+        send_mode_and_wait(&mock_screen.to_screen, default_mode, default_mode, client_id);
+        assert_eq!(
+            last_change_mode_for_client(&received_server_instructions, client_id),
+            None,
+            "{default_mode:?}: leaving Scroll mode should not re-enter it",
+        );
+
+        mock_screen.teardown(vec![server_thread, screen_thread]);
+    }
+}
+
+#[test]
+pub fn switching_tabs_preserves_scroll_mode_at_the_bottom() {
+    let size = Size { cols: 80, rows: 10 };
+    let mut mock_screen = MockScreen::new(size);
+    let client_id = mock_screen.main_client_id;
+    let session_metadata = mock_screen.clone_session_metadata();
+    let screen_thread = mock_screen.run(Some(TiledPaneLayout::default()), vec![]);
+    let received_server_instructions = Arc::new(Mutex::new(vec![]));
+    let server_receiver = mock_screen.server_receiver.take().unwrap();
+    let server_thread = log_actions_in_thread!(
+        received_server_instructions,
+        ServerInstruction::KillSession,
+        server_receiver
+    );
+    let normal = InputMode::Normal;
+
+    // enter Scroll mode without scrolling anywhere: the pane stays at the bottom
+    send_mode_and_wait(&mock_screen.to_screen, InputMode::Scroll, normal, client_id);
+    open_second_tab(&mock_screen.to_screen, client_id);
+    // stand-in for the server applying the mode change the tab switch asked for
+    send_mode_and_wait(&mock_screen.to_screen, normal, normal, client_id);
+
+    received_server_instructions.lock().unwrap().clear();
+    go_to_tab_and_wait(&session_metadata, 1, client_id);
+    assert_eq!(
+        last_change_mode_for_client(&received_server_instructions, client_id),
+        Some(InputMode::Scroll),
+        "returning to a pane that was left in Scroll mode should restore Scroll mode",
+    );
+
+    // leaving Scroll mode explicitly forgets the pane
+    send_mode_and_wait(&mock_screen.to_screen, InputMode::Scroll, normal, client_id);
+    send_mode_and_wait(&mock_screen.to_screen, normal, normal, client_id);
+    received_server_instructions.lock().unwrap().clear();
+    go_to_tab_and_wait(&session_metadata, 2, client_id);
+    go_to_tab_and_wait(&session_metadata, 1, client_id);
+    assert_eq!(
+        last_change_mode_for_client(&received_server_instructions, client_id),
+        None,
+        "a pane whose Scroll mode was left explicitly should not re-enter Scroll mode",
+    );
+
+    mock_screen.teardown(vec![server_thread, screen_thread]);
+}
+
+#[test]
+pub fn scroll_mode_exit_on_overscroll_preserves_scroll_mode_across_tabs_until_overscroll() {
+    let size = Size { cols: 80, rows: 10 };
+    let mut mock_screen = MockScreen::new(size);
+    mock_screen.config.options.scroll_mode_exit_on_overscroll = Some(true);
+    let client_id = mock_screen.main_client_id;
+    let session_metadata = mock_screen.clone_session_metadata();
+    let screen_thread = mock_screen.run(Some(TiledPaneLayout::default()), vec![]);
+    let received_server_instructions = Arc::new(Mutex::new(vec![]));
+    let server_receiver = mock_screen.server_receiver.take().unwrap();
+    let server_thread = log_actions_in_thread!(
+        received_server_instructions,
+        ServerInstruction::KillSession,
+        server_receiver
+    );
+    let normal = InputMode::Normal;
+
+    fill_and_scroll_focused_pane(&mock_screen.to_screen, &session_metadata, client_id);
+    // reach the bottom: stays in Scroll mode
+    send_cli_action_to_server(
+        &session_metadata,
+        CliAction::ScrollToBottom { pane_id: None },
+        client_id,
+    );
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    open_second_tab(&mock_screen.to_screen, client_id);
+    send_mode_and_wait(&mock_screen.to_screen, normal, normal, client_id);
+    received_server_instructions.lock().unwrap().clear();
+    go_to_tab_and_wait(&session_metadata, 1, client_id);
+    assert_eq!(
+        last_change_mode_for_client(&received_server_instructions, client_id),
+        Some(InputMode::Scroll),
+        "a pane left at the bottom in Scroll mode should restore Scroll mode",
+    );
+
+    // overscrolling exits Scroll mode and forgets the pane
+    send_mode_and_wait(&mock_screen.to_screen, InputMode::Scroll, normal, client_id);
+    received_server_instructions.lock().unwrap().clear();
+    send_cli_action_to_server(
+        &session_metadata,
+        CliAction::ScrollDown { pane_id: None },
+        client_id,
+    );
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(
+        last_change_mode_for_client(&received_server_instructions, client_id),
+        Some(normal),
+        "scrolling down at the bottom should exit Scroll mode",
+    );
+    send_mode_and_wait(&mock_screen.to_screen, normal, normal, client_id);
+    received_server_instructions.lock().unwrap().clear();
+    go_to_tab_and_wait(&session_metadata, 2, client_id);
+    go_to_tab_and_wait(&session_metadata, 1, client_id);
+    assert_eq!(
+        last_change_mode_for_client(&received_server_instructions, client_id),
+        None,
+        "after overscrolling out of Scroll mode the pane should not restore it",
+    );
+
+    mock_screen.teardown(vec![server_thread, screen_thread]);
+}
+
 fn subscribe_pane_to_focus_events(screen: &mut Screen, client_id: ClientId, terminal_id: u32) {
     screen
         .get_active_tab_mut(client_id)
