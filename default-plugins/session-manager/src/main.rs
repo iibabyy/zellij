@@ -699,7 +699,7 @@ impl State {
             && self.panel.size == Some(PanelSize::Manager)
             && !self.is_welcome_screen
             && self.inbox.tab == BrowserTab::Sessions
-            && !self.no_other_sessions()
+            && !self.nothing_to_list()
             && self.single_screen_state.mode != SingleScreenMode::SelectingLayout
             && cols >= 60
     }
@@ -821,7 +821,7 @@ impl State {
                 self.inbox
                     .render_card(cols, rows, popup_focused, opened_at_startup, simplified_ui);
             },
-            Some(PanelSize::Manager) if self.no_other_sessions() => {
+            Some(PanelSize::Manager) if self.nothing_to_list() => {
                 self.render_welcome_text(cols);
                 self.render_classic(rows, cols);
             },
@@ -1080,7 +1080,7 @@ impl State {
                             // Use max_table_rows as fixed content height so the
                             // prompt position stays stable regardless of result count
                             let max_table_rows = height.saturating_sub(3 + self.footer_rows());
-                            let content_height = if self.no_other_sessions() {
+                            let content_height = if self.nothing_to_list() {
                                 3
                             } else {
                                 2 + max_table_rows
@@ -1103,7 +1103,7 @@ impl State {
                                 x_centered,
                                 y_offset,
                             );
-                            if self.no_other_sessions() {
+                            if self.nothing_to_list() {
                                 print_text_with_coordinates(
                                     Text::from(NO_OTHER_SESSIONS_TEXT),
                                     x_centered,
@@ -3726,6 +3726,9 @@ impl State {
                 .map(|s| s.suggestions.is_empty())
                 .unwrap_or(false)
     }
+    fn nothing_to_list(&self) -> bool {
+        self.no_other_sessions() && self.listed_current_session().is_none()
+    }
     fn on_exited_header(&self) -> bool {
         self.tree_cursor()
             .and_then(|cursor| self.panel.tree.rows.get(cursor))
@@ -4508,6 +4511,18 @@ mod remote_session_list_tests {
         assert!(!state.no_other_sessions());
         state.inbox.global = Some(GlobalAttention::default());
         assert_eq!(state.running_session_count(), 1);
+    }
+
+    #[test]
+    fn lone_current_session_keeps_list_layout() {
+        let mut state = State::default();
+        state.panel.suggestions = Some(SessionSuggestions::default());
+        assert!(state.nothing_to_list());
+        state.session_name = Some("oi".to_owned());
+        assert!(state.no_other_sessions());
+        assert!(!state.nothing_to_list());
+        state.is_welcome_screen = true;
+        assert!(state.nothing_to_list());
     }
 }
 
